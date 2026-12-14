@@ -154,7 +154,7 @@ Main {
             crypto_min_ns: 9800, crypto_avg_ns: 10450, crypto_max_ns: 98765, crypto_fast: true,
             crypto_helped: 7654321, crypto_alone: 123456, spi_hz: 37500000, bus_timeouts: 3
         };
-        const stages = { ready: 172, ready1: 98, detect: 6, bus: 21, spi: 38, handle: 61, usb: 610, gap: 1000, armed: 169 };
+        const stages = { ready: 44, ready1: 41, detect: 6, bus: 4, spi: 19, handle: 14, usb: 610, gap: 1000, armed: 169 };
         for (const k in stages) {
             const s = stage(stages[k]);
             for (const f in s)
