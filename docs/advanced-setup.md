@@ -122,7 +122,7 @@ At `http://<board IP>/`, light or dark like the browser. The tab is part of the 
 
 ![The board's web interface, Status tab: ready, network, firmware and slot, latency, packet counters](images/web-status.png)
 
-Open it by the board's address or its name `ps-hid-bridge-XXXXXX` (also with the router's domain, e.g. `ps-hid-bridge-a1b2c3.fritz.box`); other names are refused (421), so no web page can pass itself off as the board through its own DNS name. The web interface uses unencrypted HTTP in the local network (see [security.md](security.md)).
+Open it by the board's address or its name `ps-hid-bridge-XXXXXX` (also with `.local`, or with the router's domain if it is one for the local network only, e.g. `ps-hid-bridge-a1b2c3.fritz.box`, `.lan`, `.home.arpa`; the list is in [SPEC.md](../protocol/SPEC.md#host-header)); other names are refused (421), so no web page can pass itself off as the board through its own DNS name. The web interface uses unencrypted HTTP in the local network (see [security.md](security.md)).
 
 ### Network and LED
 

@@ -212,7 +212,7 @@ Board name:
 
 ## Host header
 
-Against DNS rebinding (a web page whose name is pointed at the board's address would otherwise be the board's origin in the browser), the board answers 421 to every request whose `Host` is neither an IPv4 or IPv6 address (with or without port), nor `localhost`, nor its default name `ps-hid-bridge-xxxxxx`, nor its network name (the name it registers with DHCP, see "Board name"; any domain may follow, e.g. `ps-hid-bridge-a1b2c3.fritz.box`). A request without `Host` is accepted. Clients address the board by its IP address.
+Against DNS rebinding (a web page whose name is pointed at the board's address would otherwise be the board's origin in the browser), the board answers 421 to every request whose `Host` is neither an IPv4 or IPv6 address (with or without port), nor `localhost`, nor its default name `ps-hid-bridge-xxxxxx`, nor its network name (the name it registers with DHCP, see "Board name"). The name may be followed only by a domain for the local network: `.local`, `.lan`, `.home`, `.home.arpa`, `.internal`, `.intranet`, `.corp`, `.localdomain`, `.fritz.box` or `.speedport.ip` (case ignored, also with a final dot), e.g. `ps-hid-bridge-a1b2c3.fritz.box`; under any domain, a page's own name (`<name>.attacker.example`) would get in. The 421 answer does not name the board. A request without `Host` is accepted. Clients address the board by its IP address.
 
 ## Discovery
 

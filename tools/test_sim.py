@@ -1415,10 +1415,15 @@ class WebTests(unittest.TestCase):
     def test_host_must_be_an_address_or_the_boards_name(self):
         # Against DNS rebinding: a page under another name must not reach the API.
         for host in ("127.0.0.1", "127.0.0.1:8080", "[::1]:80", "localhost:8080", None,
-                     "ps-hid-bridge-514d00", "PS-HID-Bridge-514D00.fritz.box", "ps-hid-bridge-514d00.local:80"):
+                     "ps-hid-bridge-514d00", "PS-HID-Bridge-514D00.fritz.box", "ps-hid-bridge-514d00.local:80",
+                     "ps-hid-bridge-514d00.home.arpa", "ps-hid-bridge-514d00.local.", "ps-hid-bridge-514d00.LAN"):
             self.assertEqual(self.raw_status(host), 200, host)
+        # Also not the board's name under any domain: a page's own name
+        # ("<name>.attacker.example") would get in.
         for host in ("evil.example", "evil.example:80", "ps-hid-bridge-514d00x", "x.ps-hid-bridge-514d00",
-                     "127.0.0.1.evil.example", "a" * 70):
+                     "127.0.0.1.evil.example", "a" * 70, "ps-hid-bridge-514d00.evil.example",
+                     "ps-hid-bridge-514d00.local.evil.example", "ps-hid-bridge-514d00.box",
+                     "ps-hid-bridge-514d00..local"):
             self.assertEqual(self.raw_status(host), 421, host)
         self.assertEqual(self.raw_status("evil.example", "/"), 421)
 
@@ -1435,6 +1440,7 @@ class WebTests(unittest.TestCase):
         for host in ("wohnzimmer-ps5", "WOHNZIMMER-PS5.fritz.box:80", "ps-hid-bridge-514d00"):
             self.assertEqual(self.raw_status(host), 200, host)
         self.assertEqual(self.raw_status("wohnzimmer-ps5x"), 421)
+        self.assertEqual(self.raw_status("wohnzimmer-ps5.attacker.example"), 421)
         # Umlauts, as a browser sends them.
         status, r, _ = self.web.req("POST", "/api/name", {"name": "Küche Süd"})
         self.assertEqual((status, r["name"], r["hostname"]), (200, "Küche Süd", "kueche-sued"))

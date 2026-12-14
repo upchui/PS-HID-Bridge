@@ -862,13 +862,29 @@ static bool is_ipv4(const char *s, size_t n) {
     return dots == 3 && digits;
 }
 
+// After the board's name: nothing, or a domain no web page can have (one
+// for the local network only, as routers hand them out, or mDNS's .local).
+// Any domain would let a page under "<name>.attacker.example" in.
+static bool local_domain(const char *s, size_t n) {
+    static const char *const domains[] = {
+        ".local", ".lan", ".home", ".home.arpa", ".internal", ".intranet",
+        ".corp", ".localdomain", ".fritz.box", ".speedport.ip",
+    };
+    if (n && s[n - 1] == '.') n--;  // fully qualified: "wohnzimmer-ps5.local."
+    if (n == 0) return true;
+    for (size_t i = 0; i < sizeof(domains) / sizeof(domains[0]); i++) {
+        if (strlen(domains[i]) == n && strncasecmp(s, domains[i], n) == 0) return true;
+    }
+    return false;
+}
+
 // Against DNS rebinding: a web page whose name an attacker points at the
 // board's address would be the board's origin in the browser (with the
 // factory password it could even log in). Allowed: an address, the
-// board's default name and its network name (also with a domain:
-// "ps-hid-bridge-a1b2c3.fritz.box", or "wohnzimmer-ps5.local" as mdns.c
-// answers it), localhost (the simulator), and no Host at all (HTTP/1.0
-// tools).
+// board's default name and its network name (alone or with a local
+// domain, see local_domain: "ps-hid-bridge-a1b2c3.fritz.box", or
+// "wohnzimmer-ps5.local" as mdns.c answers it), localhost (the
+// simulator), and no Host at all (HTTP/1.0 tools).
 static bool host_allowed(const web_app_t *app, const http_req_t *r) {
     if (!r->has_host) return true;
     if (r->host_bad) return false;
@@ -878,6 +894,7 @@ static bool host_allowed(const web_app_t *app, const http_req_t *r) {
     if (is_ipv4(h, n)) return true;
     if (n == 9 && strncasecmp(h, "localhost", 9) == 0) return true;
     size_t label = strcspn(h, ".:");
+    if (!local_domain(h + label, n - label)) return false;
     size_t hn = strlen(app->hostname);
     if (hn && label == hn && strncasecmp(h, app->hostname, hn) == 0) return true;
     char net[PSHB_NAME_SIZE];
@@ -886,14 +903,11 @@ static bool host_allowed(const web_app_t *app, const http_req_t *r) {
     return nn && label == nn && strncasecmp(h, net, nn) == 0;
 }
 
-// False (answered with 421) if the Host is not allowed.
+// False (answered with 421) if the Host is not allowed. The answer does not
+// name the board: a page under another name can read it.
 static bool check_host(web_app_t *app, web_conn_t *c) {
     if (host_allowed(app, &c->req)) return true;
-    char msg[128], net[PSHB_NAME_SIZE];
-    network_name(app, net);
-    snprintf(msg, sizeof(msg), "Open the board by its address%s%s instead of another name",
-             net[0] ? " or its name " : "", net);
-    respond_error(c, 421, msg);
+    respond_error(c, 421, "Open the board by its address, or by its network name with .local");
     return false;
 }
 

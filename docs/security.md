@@ -21,7 +21,7 @@ With the key, all of this is refused. You create the key once in the board's web
 |---|---|
 | Input from other devices in the network | Every packet is encrypted and authenticated with the key; the board silently drops anything else (and only counts it, see the "Status" tab; the app warns when those counts rise while it sends). |
 | Reading your keystrokes | The input is encrypted on its way to the board. |
-| Replaying recorded packets | Every packet carries a counter that must grow; the board also starts a new session at every restart, so packets from before are worthless. |
+| Replaying recorded packets | Every packet carries a counter that must grow; the board also starts a new session at every restart, so input packets from before are worthless. A recorded ping (it names no session) still gets an answer right after a restart, until the app's next packet (at most a second) raises the counter again: it moves nothing on the PlayStation. |
 | A forged firmware update | An update over the network needs the web password, or a signature made with the key over the exact file; the board checks it before it writes anything. |
 | Changing the board's settings | The web interface needs your own password; after three wrong attempts the address they came from has to wait, up to 64 seconds. The board keeps eight addresses apart; any more share one count, so changing addresses does not get around the wait. |
 | The app or the network failing in the middle of a game | If no valid packet arrives for 250 ms, the board lets go of every key and button. `Ctrl+Alt+Shift+Esc` always gives mouse and keyboard back to the PC. See [When something goes wrong](#when-something-goes-wrong). |
