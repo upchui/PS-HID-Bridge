@@ -38,6 +38,10 @@ RUN dnf -y install epel-release dnf-plugins-core \
 
 # gcc-toolset-14 first in PATH. Its libstdc++.so is a linker script that links
 # newer symbols statically, so binaries only need the system libstdc++.
+# Not 15 or 16: their binutils (2.44, 2.46) put .init and .plt at the start
+# of a library, and linuxdeploy's patchelf, when it lengthens a plugin's
+# RUNPATH, moves them without fixing DT_INIT: the app crashes loading its
+# Qt platform plugin.
 ENV PATH=/opt/rh/gcc-toolset-14/root/usr/bin:/usr/local/bin:/usr/bin:/bin \
     LD_LIBRARY_PATH=/opt/rh/gcc-toolset-14/root/usr/lib64:/opt/rh/gcc-toolset-14/root/usr/lib \
     CC=/opt/rh/gcc-toolset-14/root/usr/bin/gcc \
