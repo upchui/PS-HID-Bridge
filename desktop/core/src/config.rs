@@ -622,6 +622,10 @@ pub fn cache_dir() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache")
 }
 
+pub fn data_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
 /// The changelog of the newest release, as fetched by the update check (it
 /// shows newer versions than the one built into the app).
 pub fn changelog_cache_path() -> PathBuf {

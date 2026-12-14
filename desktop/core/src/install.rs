@@ -28,7 +28,9 @@ use serde_json::Value;
 const DESKTOP_NAME: &str = "PS HID Bridge";
 /// The release files are called PS-HID-Bridge-<processor>.AppImage.
 const FILE_PREFIX: &str = "ps-hid-bridge";
-/// The desktop entry Shelly writes (it keeps the AppImage's desktop file ID).
+/// The AppImage's desktop file ID. Shelly kept it up to 3.3; 3.4 names the
+/// entry after the file (`ps-hid-bridge-x86_64.desktop`), see
+/// [`desktop_entries`].
 const DESKTOP_FILE: &str = "io.github.thealhu.pshidbridge.desktop";
 
 /// An AppImage in Shelly's record.
@@ -132,12 +134,80 @@ pub fn refresh_menu() {
     }
 }
 
-/// KDE's menu cache is older than the app's desktop entry (installed or
-/// changed by hand with Shelly while the cache was not rebuilt).
-pub fn menu_outdated() -> bool {
-    let entry = xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("applications").join(DESKTOP_FILE));
+/// The programs the desktop entry `text` starts: its `TryExec`, and the
+/// program of its `Exec` (only the main section counts).
+pub fn entry_programs(text: &str) -> Vec<&str> {
+    let mut in_entry = false;
+    let mut programs = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with('[') {
+            in_entry = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_entry {
+            continue;
+        }
+        let program = if let Some(v) = line.strip_prefix("TryExec=") {
+            v.trim()
+        } else if let Some(v) = line.strip_prefix("Exec=") {
+            let v = v.trim();
+            match v.strip_prefix('"') {
+                Some(quoted) => quoted.split('"').next().unwrap_or(""),
+                None => v.split_whitespace().next().unwrap_or(""),
+            }
+        } else {
+            continue;
+        };
+        if !program.is_empty() {
+            programs.push(program);
+        }
+    }
+    programs
+}
+
+/// The user's desktop entries that start the AppImage at `appimage`
+/// (whatever the installer named them, also through a symbolic link),
+/// sorted. Not run as an AppImage (None): the one with the app's desktop
+/// file ID, if there is one.
+pub fn desktop_entries(appimage: Option<&Path>) -> Vec<PathBuf> {
+    let Some(dir) = xdg_dir("XDG_DATA_HOME", ".local/share").map(|d| d.join("applications")) else {
+        return Vec::new();
+    };
+    let Some(appimage) = appimage else {
+        return Some(dir.join(DESKTOP_FILE))
+            .filter(|p| p.is_file())
+            .into_iter()
+            .collect();
+    };
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let me = real(appimage);
+    let starts_me = |text: &str| {
+        entry_programs(text)
+            .into_iter()
+            .any(|p| Path::new(p) == appimage || real(Path::new(p)) == me)
+    };
+    let mut found: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "desktop"))
+        .filter(|p| std::fs::read_to_string(p).is_ok_and(|t| starts_me(&t)))
+        .collect();
+    found.sort();
+    found
+}
+
+/// KDE's menu cache is older than one of the app's desktop entries
+/// (installed or changed by hand with Shelly while the cache was not
+/// rebuilt); `running`: the AppImage that runs.
+pub fn menu_outdated(running: &Path) -> bool {
     let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    let Some(entry_time) = entry.as_deref().and_then(modified) else {
+    let Some(entry_time) = desktop_entries(Some(running))
+        .iter()
+        .filter_map(|p| modified(p))
+        .max()
+    else {
         return false; // no entry: nothing to show
     };
     let caches: Vec<SystemTime> = xdg_dir("XDG_CACHE_HOME", ".cache")
@@ -395,6 +465,22 @@ mod tests {
         assert!(record_outdated("1.0.89", "1.0.90"));
         assert!(!record_outdated("1.0.90", "1.0.90"));
         assert!(!record_outdated("v1.0.90", "1.0.90"));
+    }
+
+    #[test]
+    fn programs_of_an_entry() {
+        let me = "/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage";
+        // Shelly 3.4
+        let shelly = "[Desktop Entry]\nType=Application\nName=PS HID Bridge\n\
+                      Exec=\"/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage\"\n\
+                      Icon=ps-hid-bridge-x86_64\nTryExec=/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage\n";
+        assert_eq!(entry_programs(shelly), [me, me]);
+        let plain = "[Desktop Entry]\nExec=/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage %U\n";
+        assert_eq!(entry_programs(plain), [me]);
+        // Only the main section counts.
+        let action = "[Desktop Entry]\nExec=other\n[Desktop Action x]\nExec=/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage\n";
+        assert_eq!(entry_programs(action), ["other"]);
+        assert!(entry_programs("[Desktop Entry]\nExec=\n").is_empty());
     }
 
     #[test]
