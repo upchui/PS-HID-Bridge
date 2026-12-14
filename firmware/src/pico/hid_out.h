@@ -12,12 +12,13 @@ void hid_out_init(input_state_t *state);
 
 // Send pending reports if the endpoints are free. Call after tud_task().
 void hid_out_service(void);
-// The same before work that keeps the main loop away for up to `ahead_us`
-// (receiving and decrypting a datagram): a mouse report that falls due
-// meanwhile is armed now. Afterwards hid_out_gap_restart(): that work is no
-// gap the lead has to cover.
-void hid_out_service_ahead(uint32_t ahead_us);
-void hid_out_gap_restart(void);
+// Around receiving and applying a datagram. Before: a mouse report is armed
+// now only if it would be too late after the datagram
+// (usb_timing_arm_before); otherwise it waits for the datagram's input.
+// After: the report is armed at once if it is due. The datagram is no gap
+// of the main loop the lead has to cover.
+void hid_out_before_rx(void);
+void hid_out_after_rx(void);
 
 // Input that arrived at `arrival_us` was applied to the input state (for
 // the latency diagnostics: arrival -> report fetched by the host).

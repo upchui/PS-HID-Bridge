@@ -27,6 +27,11 @@ bool usb_timing_due_within(const usb_timing_t *t, uint64_t now, uint32_t within_
     return !next || now + within_us + t->lead_us >= next;
 }
 
+bool usb_timing_arm_before(const usb_timing_t *t, uint64_t now, uint32_t work_us) {
+    uint64_t next = usb_timing_next_fetch(t, now);
+    return !next || now + work_us + USB_TIMING_LEAD_MIN_US >= next;
+}
+
 void usb_timing_armed(usb_timing_t *t, uint64_t now) {
     t->armed_for_us = usb_timing_next_fetch(t, now);
 }

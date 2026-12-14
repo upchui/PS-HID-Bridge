@@ -30,12 +30,20 @@ static uint64_t s_mouse_armed_at, s_mouse_last_fetch;
 
 // Floor for the lead: the longest the main loop stayed away from here in the
 // last second, plus a margin: a report due meanwhile is armed that much late.
-// Receiving and decrypting a datagram is not counted (hid_out_service_ahead
-// before it, hid_out_gap_restart after it).
+// Receiving and decrypting a datagram is not counted (hid_out_before_rx,
+// hid_out_after_rx).
 #define FLOOR_MARGIN_US 20
 #define FLOOR_WINDOW_US 1000000
 static uint64_t s_last_service, s_window_start;
 static uint32_t s_window_max_gap;
+
+// How long receiving and applying a datagram takes: the longest in the
+// window before (about 40-50 µs; up to 100 µs counted, longer ones are
+// rare outliers, e.g. core 1 holding the bus). A mouse report waits for a
+// datagram's input only if it can still be armed in time afterwards.
+#define RX_MAX_US 100
+static uint64_t s_rx_started;
+static uint32_t s_rx_us = RX_MAX_US, s_rx_window_max;
 
 static void track_loop_gap(uint64_t now) {
     if (s_last_service) {
@@ -48,11 +56,10 @@ static void track_loop_gap(uint64_t now) {
         g_diag.mouse_floor_us = s_mouse_timing.floor_us;
         s_window_start = now;
         s_window_max_gap = 0;
+        // Without datagrams in the window the last estimate stays.
+        if (s_rx_window_max) s_rx_us = s_rx_window_max < RX_MAX_US ? s_rx_window_max : RX_MAX_US;
+        s_rx_window_max = 0;
     }
-}
-
-void hid_out_gap_restart(void) {
-    if (s_last_service) s_last_service = time_us_64();
 }
 
 void hid_out_init(input_state_t *state) {
@@ -80,17 +87,30 @@ static void armed(uint8_t itf, bool still_pending) {
     if (!still_pending) s_pending_since[itf] = 0;
 }
 
-static void service(uint32_t ahead_us);
+static void service(bool before_rx);
 
 void hid_out_service(void) {
-    service(0);
+    service(false);
 }
 
-void hid_out_service_ahead(uint32_t ahead_us) {
-    service(ahead_us);
+void hid_out_before_rx(void) {
+    s_rx_started = time_us_64();
+    service(true);
 }
 
-static void service(uint32_t ahead_us) {
+void hid_out_after_rx(void) {
+    uint64_t now = time_us_64();
+    if (s_rx_started) {
+        uint32_t took = (uint32_t)(now - s_rx_started);
+        if (took > s_rx_window_max) s_rx_window_max = took;
+        s_rx_started = 0;
+    }
+    // The datagram is no gap of the main loop.
+    if (s_last_service) s_last_service = now;
+    service(false);
+}
+
+static void service(bool before_rx) {
     if (!s_mounted || tud_suspended()) {
         // Nobody is listening: no motion piling up, and only the current
         // state goes out once the host is back (no replay of old states).
@@ -124,8 +144,9 @@ static void service(uint32_t ahead_us) {
 
     uint64_t now = time_us_64();
     track_loop_gap(now);
-    if (input_state_mouse_pending(s_state) && tud_hid_n_ready(ITF_MOUSE) &&
-        (!PSHB_MOUSE_LATE_ARM || usb_timing_due_within(&s_mouse_timing, now, ahead_us))) {
+    bool arm = !PSHB_MOUSE_LATE_ARM || (before_rx ? usb_timing_arm_before(&s_mouse_timing, now, s_rx_us)
+                                                  : usb_timing_should_arm(&s_mouse_timing, now));
+    if (input_state_mouse_pending(s_state) && tud_hid_n_ready(ITF_MOUSE) && arm) {
         uint8_t report[PSHB_MOUSE_REPORT_LEN];
         size_t len = input_state_take_mouse_report(s_state, report, s_mouse_boot);
         if (PSHB_MOUSE_LATE_ARM &&

@@ -61,8 +61,9 @@ Core 0 handles nothing but USB and the input socket; network management and the 
   - `tools/fw_bench.py` drives such measurements under load (see [latency.md](latency.md)).
 - **Mouse reports and the PlayStation's poll:**
   - Mouse reports are filled shortly before the PlayStation fetches them (once per millisecond), not right after the previous fetch.
-  - The board learns when the fetches happen and fills the report about 100–150 µs before. The lead is at least as long as its main loop was busy at most lately (receiving and decrypting a datagram) plus 20 µs, so the report carries all motion up to then.
-  - On average an input waits half a millisecond plus that lead.
+  - The board learns when the fetches happen and fills the report shortly before, at least as long before as its main loop was away from USB at most lately plus 20 µs (at least 40 µs), so the report carries all motion up to then.
+  - A packet that arrives meanwhile is not left behind: while it is being read and decrypted (about 40–50 µs), the report waits for it if it can still go to USB 40 µs before the fetch afterwards. Only motion that arrives later than that, about 60–70 µs before the fetch, takes the next one.
+  - On average an input waits half a millisecond plus that. With a 1000 Hz mouse the wait stays about the same for a while, anything from 0.1 to 1.1 ms, and moves slowly: the PC's and the PlayStation's USB clocks differ by a few millionths (README, "The PlayStation's poll").
   - A poll the PlayStation skips (about 1 %) is counted but does not make the lead longer.
   - For comparison: `make firmware FW_CMAKE_ARGS=-DPSHB_MOUSE_LATE_ARM=OFF`.
 - **The app from outside:**

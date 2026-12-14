@@ -98,6 +98,26 @@ TEST(due_within_looks_ahead) {
     CHECK(usb_timing_should_arm(&t, arm));
 }
 
+TEST(a_report_waits_for_a_datagram_that_still_makes_it) {
+    usb_timing_t t;
+    usb_timing_init(&t);
+    CHECK(usb_timing_arm_before(&t, T0, 50));  // phase unknown: always
+    usb_timing_fetched(&t, T0);
+    uint64_t fetch = T0 + P;
+    // Armed right after a datagram of 50 µs, still LEAD_MIN before the
+    // fetch: the report waits for its input...
+    CHECK(!usb_timing_arm_before(&t, fetch - 50 - USB_TIMING_LEAD_MIN_US - 1, 50));
+    // ...also when it is already due by the lead.
+    usb_timing_late(&t);  // lead longer than LEAD_MIN + 50
+    CHECK(usb_timing_should_arm(&t, fetch - 100));
+    CHECK(!usb_timing_arm_before(&t, fetch - 100, 50));
+    // Afterwards it would be too late: it goes out now, without that input.
+    CHECK(usb_timing_arm_before(&t, fetch - 50 - USB_TIMING_LEAD_MIN_US, 50));
+    CHECK(usb_timing_arm_before(&t, fetch - 1, 50));
+    // A longer datagram: earlier.
+    CHECK(usb_timing_arm_before(&t, fetch - 90 - USB_TIMING_LEAD_MIN_US, 90));
+}
+
 TEST(floor_limits_the_lead) {
     usb_timing_t t;
     usb_timing_init(&t);
@@ -178,6 +198,7 @@ int main(void) {
     RUN(late_arming_makes_the_lead_longer);
     RUN(late_means_waiting_since_before_the_previous_window);
     RUN(due_within_looks_ahead);
+    RUN(a_report_waits_for_a_datagram_that_still_makes_it);
     RUN(floor_limits_the_lead);
     RUN(long_run_of_hits_makes_the_lead_shorter);
     RUN(follows_clock_drift);
