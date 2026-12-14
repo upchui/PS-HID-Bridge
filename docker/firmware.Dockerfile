@@ -6,7 +6,7 @@
 # Also used for the host-side unit tests and the board simulator.
 
 # Default only silences a docker lint; the Makefile passes versions.env.
-ARG UBUNTU_TAG=24.04
+ARG UBUNTU_TAG=26.04
 FROM ubuntu:${UBUNTU_TAG}
 
 ARG PICO_SDK_TAG
