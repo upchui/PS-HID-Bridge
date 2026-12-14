@@ -225,7 +225,17 @@ pub fn release_from_location(location: &str) -> Option<Release> {
 }
 
 fn agent(timeout: Duration, follow_redirects: bool) -> ureq::Agent {
+    // rustls 0.23.48 marks ring deprecated only because it has no post-quantum
+    // key exchange. That protects secrets recorded today against decryption
+    // later; the release files fetched here are public anyway.
+    #[allow(deprecated)]
+    let ring = std::sync::Arc::new(rustls::crypto::ring::default_provider());
     ureq::Agent::config_builder()
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(ring)
+                .build(),
+        )
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(timeout))
         .user_agent(format!("ps-hid-bridge/{}", crate::VERSION))
