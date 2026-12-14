@@ -9,14 +9,17 @@
 //! Needs write access to /dev/uinput and read access to the new event nodes;
 //! the vendor/product IDs are those of a udev rule written by "Set up access"
 //! (override with PSHB_GRAB_TEST_IDS=vvvv:pppp,vvvv:pppp). Close PS HID
-//! Bridge first: it would pick up the virtual devices too. Key presses only
-//! happen while the devices are grabbed; the releases after switching off
-//! reach the desktop, which ignores releases of keys it never saw pressed.
+//! Bridge first: it would pick up the virtual devices too, and other
+//! programs that react to Ctrl+Alt+P (TuxTalk): switching on with it, the
+//! desktop sees it, as with the real keyboard. Apart from that, key presses
+//! only happen while the devices are grabbed; the releases after switching
+//! off reach the desktop, which ignores releases of keys it never saw
+//! pressed.
 //!
 //! cargo test -p pshb-core --test grab_release -- --ignored --nocapture --test-threads=1
 
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -39,6 +42,7 @@ const KEY_LEFTCTRL: u16 = 29;
 const KEY_LEFTALT: u16 = 56;
 const KEY_P: u16 = 25;
 const BTN_LEFT: u16 = 0x110;
+const EV_SYN: u16 = 0;
 
 fn ids() -> Vec<(u16, u16)> {
     let spec = std::env::var("PSHB_GRAB_TEST_IDS").unwrap_or_else(|_| "feed:6536,0db0:1fc6".into());
@@ -120,6 +124,54 @@ impl Node {
 
 fn readable(p: &Path) -> bool {
     File::open(p).is_ok()
+}
+
+/// EVIOCGRAB on `f`: Ok, or the error (EBUSY: somebody else holds it).
+fn grab(f: &File, on: bool) -> io::Result<()> {
+    // SAFETY: valid descriptor; EVIOCGRAB takes its argument by value.
+    if unsafe { libc::ioctl(f.as_raw_fd(), EVIOCGRAB as _, on as libc::c_ulong) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// Another program on a node: what it writes to the node is injected as
+/// input (to whoever holds the grab, or to everybody), the way a hotkey
+/// tool hides its combination from the desktop.
+struct Other(File);
+
+impl Other {
+    fn open(path: &Path) -> Other {
+        Other(
+            File::options()
+                .read(true)
+                .write(true)
+                .open(path)
+                .expect("open the node for writing"),
+        )
+    }
+
+    fn keys(&mut self, codes: &[u16], down: bool) {
+        // SAFETY: input_event is plain data; all zero is a valid value.
+        let mut ev: libc::input_event = unsafe { std::mem::zeroed() };
+        let mut bytes = Vec::new();
+        for (type_, code, value) in codes
+            .iter()
+            .map(|&c| (EV_KEY, c, down as i32))
+            .chain([(EV_SYN, 0, 0)])
+        {
+            (ev.type_, ev.code, ev.value) = (type_, code, value);
+            // SAFETY: reads the bytes of a plain struct.
+            bytes.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(
+                    (&ev as *const libc::input_event).cast::<u8>(),
+                    std::mem::size_of::<libc::input_event>(),
+                )
+            });
+        }
+        self.0.write_all(&bytes).expect("inject");
+    }
 }
 
 /// Does anybody hold an exclusive grab on this node? (Grabs it for a moment
@@ -381,25 +433,93 @@ fn devices_are_free_after_hotplug_and_restart() {
     rig.assert_all_free("off after restart");
 }
 
+/// No Deactivated notice and no message about grabbing for `ms`.
+fn assert_stays_on(svc: &Svc, step: &str, ms: u64) {
+    let end = Instant::now() + Duration::from_millis(ms);
+    while let Some(left) = end.checked_duration_since(Instant::now()) {
+        match svc.rx.recv_timeout(left) {
+            Ok(ServiceEvent::Notice(Notice::Deactivated)) => panic!("{step}: the bridge went off"),
+            Ok(ServiceEvent::Error(e)) if e.contains("PSHB grab test") => panic!("{step}: {e}"),
+            Ok(ServiceEvent::Error(e)) => eprintln!("service error: {e}"),
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs /dev/uinput and a udev rule for the IDs; see the file header"]
-fn device_held_by_another_program_keeps_the_bridge_off() {
+fn device_held_by_another_program_is_taken_over_once_free() {
     let rig = Rig::new();
     let svc = Svc::start();
     // Another program holds the NKRO keyboard.
     let other = File::open(&rig.nkro.path).unwrap();
-    // SAFETY: valid descriptor; EVIOCGRAB takes its argument by value.
-    assert_eq!(
-        unsafe { libc::ioctl(other.as_raw_fd(), EVIOCGRAB as _, 1 as libc::c_ulong) },
-        0
-    );
-    svc.send(ServiceCmd::Action(Action::On));
-    svc.wait_for("error about the busy device", |e| {
+    grab(&other, true).unwrap();
+    // The bridge goes on all the same, and says so after a while.
+    svc.on();
+    rig.assert_all_grabbed("on, NKRO held by the other program");
+    svc.wait_for("message about the busy device", |e| {
+        assert_ne!(
+            *e,
+            ServiceEvent::Notice(Notice::Deactivated),
+            "the bridge went off"
+        );
         matches!(e, ServiceEvent::Error(t)
-            if t.contains("PSHB grab test Keyboard") && t.contains("held exclusively by another program"))
+            if t.contains("PSHB grab test Keyboard") && t.contains("held exclusively by another program")
+                && t.contains("stays on"))
     });
-    svc.wait_notice(Notice::Deactivated);
+    // Let go: the bridge takes it over.
     drop(other);
-    // Everything else was given back.
-    rig.assert_all_free("bridge off after the failed grab");
+    thread::sleep(Duration::from_millis(400)); // retried every 250 ms by now
+    rig.assert_all_grabbed("taken over after the other program");
+    svc.send(ServiceCmd::Action(Action::Off));
+    svc.wait_notice(Notice::Deactivated);
+    rig.assert_all_free("off");
+
+    // Held for a moment only when switching on: no message, taken over at once.
+    let other = File::open(&rig.nkro.path).unwrap();
+    grab(&other, true).unwrap();
+    svc.on();
+    thread::sleep(Duration::from_millis(50));
+    drop(other);
+    thread::sleep(Duration::from_millis(30));
+    rig.assert_all_grabbed("taken over after a brief grab");
+    assert_stays_on(&svc, "after a brief grab", 1500);
+    svc.send(ServiceCmd::Action(Action::Off));
+    svc.wait_notice(Notice::Deactivated);
+    rig.assert_all_free("off after a brief grab");
+}
+
+#[test]
+#[ignore = "needs /dev/uinput and a udev rule for the IDs; see the file header"]
+fn combination_hidden_by_another_program_switches_on() {
+    // Ctrl+Alt+P is also another program's hotkey (TuxTalk). As it sees P
+    // go down it hides the combination from the desktop: the release goes
+    // through the keyboard, the keyboards are grabbed, the keys pressed again
+    // (for that program only, if its grab worked) and let go a moment later.
+    let mut rig = Rig::new();
+    let svc = Svc::start();
+    for round in 0..5 {
+        rig.press_toggle(boot);
+        let mut other = Other::open(&rig.boot.path);
+        let nkro = File::open(&rig.nkro.path).unwrap();
+        other.keys(&[KEY_P, KEY_LEFTCTRL, KEY_LEFTALT], false);
+        thread::sleep(Duration::from_millis(2));
+        // Whether it gets the keyboards decides where the presses go: to
+        // the bridge, if it was quicker.
+        let _ = grab(&other.0, true);
+        let _ = grab(&nkro, true);
+        other.keys(&[KEY_LEFTCTRL, KEY_LEFTALT, KEY_P], true);
+        thread::sleep(Duration::from_millis(40));
+        drop(nkro);
+        drop(other);
+        svc.wait_notice(Notice::Activated);
+        // The real releases (the bridge holds the keyboard by now).
+        rig.release_toggle(boot);
+        assert_stays_on(&svc, &format!("round {round}: on"), 300);
+        rig.assert_all_grabbed(&format!("round {round}: on"));
+        svc.send(ServiceCmd::Action(Action::Off));
+        svc.wait_notice(Notice::Deactivated);
+        rig.assert_all_free(&format!("round {round}: off"));
+    }
 }

@@ -244,12 +244,24 @@ pub enum InputMsg {
     Gone { path: PathBuf, error: String },
     /// A device could not be opened (it stays closed until the next update).
     OpenFailed { path: PathBuf, error: String },
-    /// Grabbing failed; `busy`: another program holds the device exclusively.
+    /// Grabbing failed (not because another program holds the device: then
+    /// the grab waits for it, see [`InputMsg::GrabWaiting`]).
     GrabFailed {
         path: PathBuf,
         name: String,
-        busy: bool,
         error: String,
+    },
+    /// Another program has held the device exclusively for
+    /// [`GRAB_WAIT_REPORT`] since the grab began: the grab goes on waiting
+    /// and takes it over as soon as it is free (meanwhile its input goes to
+    /// that program, neither to the desktop nor to the PlayStation).
+    GrabWaiting { path: PathBuf, name: String },
+    /// A device that another program held is grabbed now, `waited` after
+    /// the grab began.
+    GrabTaken {
+        path: PathBuf,
+        name: String,
+        waited: Duration,
     },
     /// Releasing the grab failed. As a last resort the device was closed
     /// (which ends the grab) and opened again, unless `reopened` is false.
@@ -425,24 +437,60 @@ fn grab_failed(info: &DeviceInfo, e: io::Error) -> InputMsg {
     InputMsg::GrabFailed {
         path: info.path.clone(),
         name: info.name.clone(),
-        busy: e.raw_os_error() == Some(libc::EBUSY),
         error: e.to_string(),
     }
 }
 
+/// Another program holds the device exclusively (EVIOCGRAB answers EBUSY).
+fn held_by_another(e: &io::Error) -> bool {
+    e.raw_os_error() == Some(libc::EBUSY)
+}
+
+/// How often a grab that waits for another program tries again: at first
+/// often (a program that hides its hotkey from the desktop holds the
+/// keyboard for some 50 ms), after [`GRAB_WAIT_REPORT`] less often.
+/// An event from the device (it only gets some once that program has let
+/// go) makes it try at once.
+const GRAB_RETRY: Duration = Duration::from_millis(10);
+const GRAB_RETRY_SLOW: Duration = Duration::from_millis(250);
+
+/// A grab that has waited this long for another program is reported
+/// ([`InputMsg::GrabWaiting`]).
+pub const GRAB_WAIT_REPORT: Duration = Duration::from_secs(1);
+
+/// The grab of a device waits for another program that holds it.
+#[derive(Clone, Copy, Debug)]
+struct GrabWait {
+    since: Instant,
+    next_try: Instant,
+    reported: bool,
+}
+
+impl GrabWait {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            next_try: now + GRAB_RETRY,
+            reported: false,
+        }
+    }
+}
+
 /// One sentence for the user about devices that could not be grabbed or
-/// released (None if `msgs` holds no such problem).
+/// released, or whose grab waits for another program (None if `msgs` holds
+/// no such problem).
 pub fn grab_problems(msgs: &[InputMsg]) -> Option<String> {
     let mut grab = Vec::new();
+    let mut waiting = Vec::new();
     let mut release = Vec::new();
     for m in msgs {
         match m {
-            InputMsg::GrabFailed { name, busy: true, .. } => grab.push(format!(
-                "\u{201c}{name}\u{201d} is held exclusively by another program"
-            )),
             InputMsg::GrabFailed { name, error, .. } => {
                 grab.push(format!("\u{201c}{name}\u{201d} cannot be taken over ({error})"))
             }
+            InputMsg::GrabWaiting { name, .. } => waiting.push(format!(
+                "\u{201c}{name}\u{201d} is held exclusively by another program"
+            )),
             InputMsg::ReleaseFailed {
                 name,
                 error,
@@ -460,6 +508,17 @@ pub fn grab_problems(msgs: &[InputMsg]) -> Option<String> {
     let mut parts = Vec::new();
     if !grab.is_empty() {
         parts.push(format!("{}. The bridge stays off.", grab.join("; ")));
+    }
+    if !waiting.is_empty() {
+        let (it, is) = if waiting.len() == 1 {
+            ("it", "it is")
+        } else {
+            ("them", "they are")
+        };
+        parts.push(format!(
+            "{}. The bridge stays on and takes {it} over as soon as {is} free.",
+            waiting.join("; ")
+        ));
     }
     if !release.is_empty() {
         parts.push(format!("{}.", release.join("; ")));
@@ -577,9 +636,73 @@ struct Open {
     /// A touchpad or touchscreen: its finger contacts become mouse input
     /// (`pressed` then holds the buttons it sent, not the kernel's keys).
     touch: Option<Touch>,
+    /// The devices are grabbed, but another program holds this one: its
+    /// grab is tried again (see [`InputSet::retry_grabs`]). Its events
+    /// meanwhile reach the desktop as well (there are only any once that
+    /// program has let go, and then it is grabbed at once).
+    grab_wait: Option<GrabWait>,
 }
 
 impl Open {
+    /// Grab it now (the devices are grabbed): Ok also if another program
+    /// holds it, then the grab waits for it.
+    fn grab(&mut self, now: Instant) -> io::Result<()> {
+        match ioctl_grab(self.dev.as_raw_fd(), true) {
+            Ok(()) => Ok(()),
+            Err(e) if held_by_another(&e) => {
+                self.grab_wait = Some(GrabWait::new(now));
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Try again a grab that waits for another program; `force`: also
+    /// before its next try is due. Reports in `out` when it was taken over,
+    /// or has waited long enough to be reported.
+    fn retry_grab(&mut self, now: Instant, force: bool, out: &mut Vec<InputMsg>) {
+        let Some(wait) = &mut self.grab_wait else {
+            return;
+        };
+        if !force && now < wait.next_try {
+            return;
+        }
+        let error = match ioctl_grab(self.dev.as_raw_fd(), true) {
+            Ok(()) => {
+                out.push(InputMsg::GrabTaken {
+                    path: self.info.path.clone(),
+                    name: self.info.name.clone(),
+                    waited: now.saturating_duration_since(wait.since),
+                });
+                self.grab_wait = None;
+                return;
+            }
+            Err(e) => e,
+        };
+        if !held_by_another(&error) {
+            // Gone meanwhile: reading it says so (and closes it).
+            if error.raw_os_error() != Some(libc::ENODEV) {
+                out.push(grab_failed(&self.info, error));
+                self.grab_wait = None;
+            }
+            return;
+        }
+        let waited = now.saturating_duration_since(wait.since);
+        wait.next_try = now
+            + if waited < GRAB_WAIT_REPORT {
+                GRAB_RETRY
+            } else {
+                GRAB_RETRY_SLOW
+            };
+        if waited >= GRAB_WAIT_REPORT && !wait.reported {
+            wait.reported = true;
+            out.push(InputMsg::GrabWaiting {
+                path: self.info.path.clone(),
+                name: self.info.name.clone(),
+            });
+        }
+    }
+
     /// Replace the descriptor by a new one for the same node. The old file
     /// (and with it any grab it holds) is closed once its duplicates in the
     /// [`GrabGuard`] are gone, see [`InputSet::devices_changed`].
@@ -771,6 +894,7 @@ impl InputSet {
             dropping: false,
             stale: Vec::new(),
             touch,
+            grab_wait: None,
         });
         self.next_id += 1;
         Ok(())
@@ -826,6 +950,7 @@ impl InputSet {
             changed = true;
         }
         let grabbed = self.guard.is_grabbed();
+        let now = Instant::now();
         let new = wanted
             .iter()
             .map(|i| (i, false))
@@ -837,10 +962,10 @@ impl InputSet {
             match self.add(info, watch) {
                 Ok(()) => {
                     changed = true;
-                    let d = self.devices.last().expect("just added");
+                    let d = self.devices.last_mut().expect("just added");
                     if grabbed
                         && !watch
-                        && let Err(e) = ioctl_grab(d.dev.as_raw_fd(), true)
+                        && let Err(e) = d.grab(now)
                     {
                         out.push(grab_failed(info, e));
                     }
@@ -872,7 +997,8 @@ impl InputSet {
 
     /// Grab (true) or release every device. Returns the devices that could
     /// not be grabbed (the caller decides what to do, usually: bridge off)
-    /// or released.
+    /// or released. A device that another program holds is no failure: its
+    /// grab waits for it (see [`Self::wait`]).
     ///
     /// Releasing always covers every device, whatever the grab flag says,
     /// and a device that cannot be released is closed (which ends the grab)
@@ -882,8 +1008,9 @@ impl InputSet {
         let mut failed = Vec::new();
         if on {
             if !self.guard.is_grabbed() {
-                for d in self.devices.iter().filter(|d| !d.watch) {
-                    if let Err(e) = ioctl_grab(d.dev.as_raw_fd(), true) {
+                let now = Instant::now();
+                for d in self.devices.iter_mut().filter(|d| !d.watch) {
+                    if let Err(e) = d.grab(now) {
                         failed.push(grab_failed(&d.info, e));
                     }
                 }
@@ -893,6 +1020,8 @@ impl InputSet {
         }
         let mut reopened = false;
         for d in self.devices.iter_mut().filter(|d| !d.watch) {
+            // (One that another program holds: EINVAL, nothing to release.)
+            d.grab_wait = None;
             let Err(e) = release_grab(d.dev.as_raw_fd()) else {
                 continue;
             };
@@ -948,10 +1077,37 @@ impl InputSet {
         }
     }
 
+    /// Grabs that wait for another program, tried again when due (see
+    /// [`Open::retry_grab`]).
+    fn retry_grabs(&mut self, out: &mut Vec<InputMsg>) {
+        if !self.guard.is_grabbed() {
+            return;
+        }
+        let now = Instant::now();
+        for d in &mut self.devices {
+            d.retry_grab(now, false, out);
+        }
+    }
+
+    /// The next try of a grab that waits for another program.
+    fn next_grab_try(&self) -> Option<Instant> {
+        if !self.guard.is_grabbed() {
+            return None;
+        }
+        self.devices
+            .iter()
+            .filter_map(|d| d.grab_wait.map(|w| w.next_try))
+            .min()
+    }
+
     /// Wait up to `timeout` for input, hot-plugging or [`Waker::wake`] and
-    /// append what arrived to `out`.
+    /// append what arrived to `out`. Grabs that wait for another program
+    /// are tried again meanwhile.
     pub fn wait(&mut self, timeout: Duration, out: &mut Vec<InputMsg>) {
         let mut timeout = timeout.min(self.next_check.saturating_duration_since(Instant::now()));
+        if let Some(next) = self.next_grab_try() {
+            timeout = timeout.min(next.saturating_duration_since(Instant::now()));
+        }
         // A tap's click is let go on time (Touch::tick below).
         if let Some(due) = self
             .devices
@@ -972,6 +1128,7 @@ impl InputSet {
         if r > 0 {
             self.read_devices(out);
         }
+        self.retry_grabs(out);
         self.tick_touch(out);
         // After the batches: the safety net's state query deletes the key
         // events still queued, so nothing read but unprocessed may be left.
@@ -1013,9 +1170,16 @@ impl InputSet {
         }
         let mut gone = Vec::new();
         let mut typed = false;
+        let grabbed = self.guard.is_grabbed();
+        let now = Instant::now();
         for i in 0..n {
             if self.pfds[i].revents == 0 {
                 continue;
+            }
+            // Events from a device another program held: it has let go,
+            // grab it before more of them reach the desktop too.
+            if grabbed {
+                self.devices[i].retry_grab(now, true, out);
             }
             let Open {
                 id,
@@ -1829,18 +1993,38 @@ mod tests {
 
     #[test]
     fn grab_problem_text() {
-        let failed = |name: &str, busy| InputMsg::GrabFailed {
+        let failed = |name: &str| InputMsg::GrabFailed {
             path: PathBuf::from("/dev/input/event26"),
             name: name.into(),
-            busy,
-            error: "Device or resource busy (os error 16)".into(),
+            error: "Operation not permitted (os error 1)".into(),
+        };
+        let waiting = |name: &str| InputMsg::GrabWaiting {
+            path: PathBuf::from("/dev/input/event26"),
+            name: name.into(),
         };
         assert_eq!(grab_problems(&[]), None);
         assert_eq!(
-            grab_problems(&[failed("Keyboard", true), failed("Mouse", true)]).unwrap(),
-            "\u{201c}Keyboard\u{201d} is held exclusively by another program; \
-             \u{201c}Mouse\u{201d} is held exclusively by another program. The bridge stays off."
+            grab_problems(&[failed("Keyboard"), failed("Mouse")]).unwrap(),
+            "\u{201c}Keyboard\u{201d} cannot be taken over (Operation not permitted (os error 1)); \
+             \u{201c}Mouse\u{201d} cannot be taken over (Operation not permitted (os error 1)). The bridge stays off."
         );
+        assert_eq!(
+            grab_problems(&[waiting("Mouse")]).unwrap(),
+            "\u{201c}Mouse\u{201d} is held exclusively by another program. \
+             The bridge stays on and takes it over as soon as it is free."
+        );
+        assert_eq!(
+            grab_problems(&[waiting("Keyboard"), waiting("Mouse")]).unwrap(),
+            "\u{201c}Keyboard\u{201d} is held exclusively by another program; \
+             \u{201c}Mouse\u{201d} is held exclusively by another program. \
+             The bridge stays on and takes them over as soon as they are free."
+        );
+        let taken = InputMsg::GrabTaken {
+            path: PathBuf::from("/dev/input/event26"),
+            name: "Mouse".into(),
+            waited: Duration::from_millis(40),
+        };
+        assert_eq!(grab_problems(&[taken]), None);
         let released = InputMsg::ReleaseFailed {
             path: PathBuf::from("/dev/input/event4"),
             name: "Mouse".into(),

@@ -781,7 +781,11 @@ fn cmd_run(
     let mut rescan_at: Option<Instant> = None;
     while !STOP.load(Ordering::Acquire) {
         watchdog.feed();
-        inputs.wait(Duration::from_millis(100), &mut msgs);
+        let timeout = ctl.deadline().map_or(Duration::from_millis(100), |t| {
+            t.saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100))
+        });
+        inputs.wait(timeout, &mut msgs);
         while let Ok(info) = window_rx.try_recv() {
             for n in ctl.window(info.as_ref()) {
                 println!("{}", notice_line(&ctl, n));
@@ -808,11 +812,29 @@ fn cmd_run(
                 InputMsg::OpenFailed { path, error } => {
                     eprintln!("Opening {}: {error}", path.display());
                 }
-                // A device that came back could not be grabbed (another
-                // program holds it, e.g. input-remapper or keyd).
+                // A device that came back could not be grabbed.
                 m @ InputMsg::GrabFailed { .. } => grab_failed.push(m),
+                // Another program holds it (e.g. input-remapper or keyd),
+                // for a while now: the grab goes on waiting for it.
+                m @ InputMsg::GrabWaiting { .. } => {
+                    if let Some(text) = input::grab_problems(&[m]) {
+                        eprintln!("{text}");
+                    }
+                }
+                InputMsg::GrabTaken { name, waited, .. } => {
+                    if waited >= input::GRAB_WAIT_REPORT {
+                        eprintln!("\u{201c}{name}\u{201d} is free again and taken over.");
+                    }
+                }
                 InputMsg::ReleaseFailed { .. } => {}
             }
+        }
+        // An activation after the keys were released (engine::SETTLE).
+        if ctl.deadline().is_some_and(|t| Instant::now() >= t) {
+            for n in ctl.tick(Instant::now()) {
+                println!("{}", notice_line(&ctl, n));
+            }
+            apply_grab(&mut ctl, &mut inputs, &mut idle, &mut cpu);
         }
         // As when switching on: the bridge goes off, or that device's keys
         // would reach the PlayStation and the desktop at once.

@@ -6,7 +6,8 @@
 //!   whether the bridge *should* be active.
 //! * Activation waits until no key or button is pressed: grabbing a device
 //!   while a key is down leaves that key stuck on the desktop. Hold triggers
-//!   are the exception (the trigger key is held by definition).
+//!   are the exception (the trigger key is held by definition). After such
+//!   a wait it comes [`SETTLE`] later (see there).
 //! * Deactivation is immediate: release everything, ungrab.
 //! * The emergency combination (Ctrl+Alt+Shift+Esc) always deactivates and
 //!   cannot be configured away.
@@ -37,6 +38,17 @@ pub const REL_X: u16 = 0x00;
 pub const REL_Y: u16 = 0x01;
 pub const REL_HWHEEL: u16 = 0x06;
 pub const REL_WHEEL: u16 = 0x08;
+
+/// An activation that had to wait for the keys to be released comes this
+/// long after the release, if nothing is pressed again meanwhile. Another
+/// program may answer the same combination (TuxTalk: Ctrl+Alt+P) by hiding
+/// it from the desktop: it sends the release through the keyboard, grabs
+/// the keyboard for a moment and presses the keys again there, for itself
+/// only. Grabbing on that release would get those presses here instead, and
+/// the combination would switch the bridge straight off again. A moment
+/// later that program holds the keyboard (the grab then waits for it, see
+/// [`crate::input`]) or is done with it.
+pub const SETTLE: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -174,6 +186,8 @@ pub struct Engine {
     focus: bool,
     active: bool,
     pending: bool,
+    /// Pending, and nothing pressed since: the activation is due then.
+    settle: Option<Instant>,
     sent: Option<KeyState>,
     rel: [i32; 4],
     mouse: MouseFilter,
@@ -214,6 +228,7 @@ impl Engine {
             focus: false,
             active: false,
             pending: false,
+            settle: None,
             sent: None,
             rel: [0; 4],
             mouse,
@@ -298,19 +313,37 @@ impl Engine {
     }
 
     /// Apply an action from outside (GUI button, tray menu).
-    pub fn command(&mut self, action: Action) -> Vec<Effect> {
+    pub fn command(&mut self, action: Action, now: Instant) -> Vec<Effect> {
         let mut fx = Vec::new();
         self.apply_action(action, &mut fx);
-        self.update(&mut fx);
+        self.update(now, &mut fx);
+        fx
+    }
+
+    /// When [`tick`](Self::tick) is due next (an activation after
+    /// [`SETTLE`]).
+    pub fn deadline(&self) -> Option<Instant> {
+        self.settle
+    }
+
+    /// Time passed: an activation that waited for [`SETTLE`] happens now.
+    pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        if self.settle.is_some_and(|t| now >= t) {
+            self.settle = None;
+            if self.desired() && !self.active && self.pressed.is_empty() {
+                self.activate(&mut fx);
+            }
+        }
         fx
     }
 
     pub fn handle(&mut self, ev: Event, now: Instant) -> Vec<Effect> {
         let mut fx = Vec::new();
         match ev {
-            Event::Key { code, down: true } => self.key_down(code, false, &mut fx),
+            Event::Key { code, down: true } => self.key_down(code, false, now, &mut fx),
             Event::Key { code, down: false } => self.key_up(code, false, now, &mut fx),
-            Event::TriggerKey { code, down: true } => self.key_down(code, true, &mut fx),
+            Event::TriggerKey { code, down: true } => self.key_down(code, true, now, &mut fx),
             Event::TriggerKey { code, down: false } => self.key_up(code, true, now, &mut fx),
             Event::Rel { axis, value } => {
                 let i = match axis {
@@ -336,7 +369,7 @@ impl Engine {
                 if f != self.focus {
                     self.focus = f;
                     self.paused = false; // a pause only lasts for one focus period
-                    self.update(&mut fx);
+                    self.update(now, &mut fx);
                 }
             }
         }
@@ -355,7 +388,7 @@ impl Engine {
         all
     }
 
-    fn key_down(&mut self, code: u16, watched: bool, fx: &mut Vec<Effect>) {
+    fn key_down(&mut self, code: u16, watched: bool, now: Instant, fx: &mut Vec<Effect>) {
         if !watched {
             self.forgotten.remove(&code); // a real edge: no longer forgotten
         }
@@ -387,7 +420,7 @@ impl Engine {
             }
             fx.push(Effect::ReleaseAll);
             fx.push(Effect::Notice(Notice::Emergency));
-            self.update(fx);
+            self.update(now, fx);
             return;
         }
 
@@ -418,7 +451,7 @@ impl Engine {
             self.apply_action(a, fx);
         }
         self.update_hold();
-        self.update(fx);
+        self.update(now, fx);
         self.forward(fx);
     }
 
@@ -475,7 +508,7 @@ impl Engine {
             self.apply_action(a, fx);
         }
         self.update_hold();
-        self.update(fx);
+        self.update(now, fx);
         self.forward(fx);
     }
 
@@ -566,17 +599,24 @@ impl Engine {
     }
 
     /// Bring `active` in line with `desired`.
-    fn update(&mut self, fx: &mut Vec<Effect>) {
+    fn update(&mut self, now: Instant, fx: &mut Vec<Effect>) {
         let want = self.desired();
         if want && !self.active {
-            if self.hold || self.pressed.is_empty() {
+            if self.hold || (self.pressed.is_empty() && !self.pending) {
                 self.activate(fx);
-            } else if !self.pending {
-                self.pending = true;
-                fx.push(Effect::Notice(Notice::WaitingForRelease));
+            } else if self.pressed.is_empty() {
+                // Waited for the release: activated by tick() a moment later.
+                self.settle.get_or_insert(now + SETTLE);
+            } else {
+                self.settle = None;
+                if !self.pending {
+                    self.pending = true;
+                    fx.push(Effect::Notice(Notice::WaitingForRelease));
+                }
             }
         } else if !want {
             self.pending = false;
+            self.settle = None;
             if self.active {
                 self.active = false;
                 self.sent = None;
@@ -592,6 +632,7 @@ impl Engine {
     fn activate(&mut self, fx: &mut Vec<Effect>) {
         self.active = true;
         self.pending = false;
+        self.settle = None;
         // Whatever is held right now (only possible with hold triggers)
         // stays with the desktop.
         self.suppressed.extend(self.pressed.iter().copied());
@@ -700,6 +741,8 @@ mod tests {
             fx.extend(self.up(code));
             fx
         }
+        /// Pressed and released, then the activation it may have asked
+        /// for (after SETTLE).
         fn press_combo(&mut self, codes: &[u16]) -> Vec<Effect> {
             let mut fx = Vec::new();
             for c in codes {
@@ -708,10 +751,22 @@ mod tests {
             for c in codes.iter().rev() {
                 fx.extend(self.up(*c));
             }
+            fx.extend(self.settle());
             fx
         }
         fn wait(&mut self, ms: u64) {
             self.now += Duration::from_millis(ms);
+        }
+        fn tick(&mut self) -> Vec<Effect> {
+            self.e.tick(self.now)
+        }
+        /// SETTLE passes.
+        fn settle(&mut self) -> Vec<Effect> {
+            self.now += SETTLE;
+            self.tick()
+        }
+        fn cmd(&mut self, action: Action) -> Vec<Effect> {
+            self.e.command(action, self.now)
         }
     }
 
@@ -735,10 +790,66 @@ mod tests {
         assert!(t.e.is_pending());
         t.up(P);
         t.up(KEY_LEFTALT);
-        let fx = t.up(KEY_LEFTCTRL);
+        // Released: the grab comes a moment later.
+        assert!(!t.up(KEY_LEFTCTRL).contains(&Effect::Grab(true)));
+        assert!(t.e.is_pending());
+        assert_eq!(t.e.deadline(), Some(t.now + SETTLE));
+        t.wait(SETTLE.as_millis() as u64 - 1);
+        assert!(t.tick().is_empty());
+        t.wait(1);
+        let fx = t.tick();
         assert!(fx.contains(&Effect::Grab(true)));
         assert!(fx.contains(&Effect::SetActive(true)));
         assert_eq!(states(&fx), vec![KeyState::default()]);
+        assert!(t.e.is_active());
+        assert_eq!(t.e.deadline(), None);
+    }
+
+    #[test]
+    fn a_key_pressed_while_settling_waits_for_its_release() {
+        let mut t = T::toggle();
+        t.press_combo(&[KEY_LEFTCTRL, KEY_LEFTALT, P]);
+        t.cmd(Action::Off);
+        t.down(KEY_LEFTCTRL);
+        t.down(KEY_LEFTALT);
+        t.down(P);
+        t.up(P);
+        t.up(KEY_LEFTALT);
+        t.up(KEY_LEFTCTRL);
+        t.wait(50);
+        // Clicked meanwhile: no grab while it is held, also when the time is up.
+        assert!(!t.down(BTN_LEFT).contains(&Effect::Grab(true)));
+        assert_eq!(t.e.deadline(), None);
+        assert!(t.settle().is_empty());
+        assert!(t.e.is_pending());
+        // Its release starts the wait again.
+        assert!(!t.up(BTN_LEFT).contains(&Effect::Grab(true)));
+        assert!(t.settle().contains(&Effect::Grab(true)));
+    }
+
+    #[test]
+    fn hidden_combination_is_not_seen_twice() {
+        // Another program answers Ctrl+Alt+P too (TuxTalk): it sends the
+        // release through the keyboard, grabs it, presses the keys again
+        // there for itself only, and lets go of the keyboard. Grabbing on
+        // that release would get those presses here: off again at once.
+        let mut t = T::toggle();
+        t.down(KEY_LEFTCTRL);
+        t.down(KEY_LEFTALT);
+        t.down(P);
+        // Its releases, then (grabbed by that program) nothing for a while.
+        t.up(P);
+        t.up(KEY_LEFTCTRL);
+        assert!(!t.up(KEY_LEFTALT).contains(&Effect::Grab(true)));
+        t.wait(70);
+        assert!(t.tick().is_empty());
+        // Done: the bridge grabs. The real releases come later; the engine
+        // ignores releases of keys it does not hold.
+        let fx = t.settle();
+        assert!(fx.contains(&Effect::Grab(true)));
+        for k in [P, KEY_LEFTALT, KEY_LEFTCTRL] {
+            assert!(!t.up(k).contains(&Effect::Grab(false)));
+        }
         assert!(t.e.is_active());
     }
 
@@ -823,8 +934,8 @@ mod tests {
     #[test]
     fn mouse_button_trigger_is_not_forwarded() {
         let mut t = T::new(vec![Trigger::combo("Mouse5", Action::Toggle).unwrap()], false);
-        let fx = t.tap(BTN_EXTRA);
-        assert!(fx.contains(&Effect::Grab(true)));
+        t.tap(BTN_EXTRA);
+        assert!(t.settle().contains(&Effect::Grab(true)));
         let fx = t.down(BTN_EXTRA);
         assert!(fx.contains(&Effect::SetActive(false)));
         assert!(states(&fx).iter().all(|s| s.buttons == 0));
@@ -915,7 +1026,7 @@ mod tests {
         let mut t = hold_mouse4();
         t.down(crate::keymap::BTN_SIDE);
         assert!(t.e.is_active());
-        let fx = t.e.command(Action::Off);
+        let fx = t.cmd(Action::Off);
         assert!(fx.contains(&Effect::Grab(false)));
         assert!(!t.down(A).contains(&Effect::Grab(true)));
         assert!(!t.e.is_active());
@@ -927,7 +1038,7 @@ mod tests {
     #[test]
     fn off_without_hold_does_not_block_the_next_hold() {
         let mut t = hold_mouse4();
-        t.e.command(Action::Off);
+        t.cmd(Action::Off);
         assert!(t.down(crate::keymap::BTN_SIDE).contains(&Effect::Grab(true)));
     }
 
@@ -955,8 +1066,8 @@ mod tests {
         t.down(A);
         let fx = t.ev(Event::Focus(true));
         assert!(!fx.contains(&Effect::Grab(true)));
-        let fx = t.up(A);
-        assert!(fx.contains(&Effect::Grab(true)));
+        assert!(!t.up(A).contains(&Effect::Grab(true)));
+        assert!(t.settle().contains(&Effect::Grab(true)));
     }
 
     #[test]
@@ -982,7 +1093,7 @@ mod tests {
         assert!(t.e.is_active());
         assert_eq!(states(&t.down(BTN_LEFT))[0].buttons, 0x01);
         t.down(W);
-        let fx = t.e.command(Action::ReleaseAll);
+        let fx = t.cmd(Action::ReleaseAll);
         assert!(fx.contains(&Effect::ReleaseAll));
         assert!(fx.contains(&Effect::Forget(vec![BTN_LEFT, W])));
         // Motion and other keys go on, but the forgotten button stays released.
@@ -1093,7 +1204,8 @@ mod tests {
         assert!(fx.contains(&Effect::Notice(Notice::WaitingForRelease)));
         t.wup(P);
         t.wup(KEY_LEFTALT);
-        assert!(t.up(KEY_LEFTCTRL).contains(&Effect::Grab(true)));
+        t.up(KEY_LEFTCTRL);
+        assert!(t.settle().contains(&Effect::Grab(true)));
     }
 
     #[test]
@@ -1174,8 +1286,8 @@ mod tests {
     #[test]
     fn command_on_off() {
         let mut t = T::new(vec![], false);
-        assert!(t.e.command(Action::On).contains(&Effect::Grab(true)));
-        assert!(t.e.command(Action::Off).contains(&Effect::Grab(false)));
+        assert!(t.cmd(Action::On).contains(&Effect::Grab(true)));
+        assert!(t.cmd(Action::Off).contains(&Effect::Grab(false)));
     }
 
     const CAPSLOCK: u16 = 58;
@@ -1202,7 +1314,7 @@ mod tests {
             }),
             now: Instant::now(),
         };
-        assert!(t.e.command(Action::On).contains(&Effect::Grab(true)));
+        assert!(t.cmd(Action::On).contains(&Effect::Grab(true)));
         t
     }
 
@@ -1265,7 +1377,8 @@ mod tests {
         t.up(BTN_SIDE);
         t.down(BTN_SIDE);
         // (On waits until everything is released.)
-        assert!(t.up(BTN_SIDE).contains(&Effect::Grab(true)));
+        t.up(BTN_SIDE);
+        assert!(t.settle().contains(&Effect::Grab(true)));
         t.down(KEY_LEFTCTRL);
         t.down(KEY_LEFTALT);
         t.down(KEY_LEFTSHIFT);
@@ -1365,7 +1478,7 @@ mod tests {
             t.ev(Event::Sync)
         };
         assert_eq!(motion(&mut t), vec![Effect::Motion(0, 3, 1, 0)]);
-        t.e.command(Action::Profile(1));
+        t.cmd(Action::Profile(1));
         assert_eq!(motion(&mut t), vec![Effect::Motion(0, -3, 2, 0)]);
         // New settings for the same profiles keep the one in use.
         let mut slower = profile("Shooter", "", &[]);

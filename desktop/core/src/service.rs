@@ -500,6 +500,17 @@ impl Runner {
         self.cpu.set_active(grabbed);
     }
 
+    /// Time passed for the engine (an activation after the keys were
+    /// released, see [`crate::engine::SETTLE`]).
+    fn tick_engine(&mut self) {
+        if self.ctl.deadline().is_some_and(|t| Instant::now() >= t) {
+            let n = self.ctl.tick(Instant::now());
+            self.notices(n);
+            self.apply_requests();
+            self.update_live(None);
+        }
+    }
+
     /// Devices that could not be grabbed or released: one message for the
     /// GUI, and a line in the log (journal, see [`Runner::emit`]).
     fn report_grab_problems(&self, msgs: &[InputMsg]) {
@@ -620,7 +631,21 @@ impl Runner {
                     )));
                 }
                 InputMsg::GrabFailed { .. } => grab_failed = true,
-                InputMsg::ReleaseFailed { .. } => {}
+                // Reported above.
+                InputMsg::GrabWaiting { .. } | InputMsg::ReleaseFailed { .. } => {}
+                InputMsg::GrabTaken { name, waited, .. } => {
+                    let text = format!(
+                        "PS HID Bridge: \u{201c}{name}\u{201d} was held by another program; taken over after {} ms",
+                        waited.as_millis()
+                    );
+                    // A short wait is usual (another program's hotkey):
+                    // only for the diagnostics report.
+                    if waited >= input::GRAB_WAIT_REPORT {
+                        crate::logln!("{text}");
+                    } else {
+                        crate::log::note(&text);
+                    }
+                }
             }
         }
         if grab_failed {
@@ -854,9 +879,13 @@ impl Runner {
             if let Some(t) = &self.typing {
                 due = due.min(t.next_at);
             }
+            if let Some(t) = self.ctl.deadline() {
+                due = due.min(t);
+            }
             let timeout = due.saturating_duration_since(now);
             self.inputs.wait(timeout, &mut msgs);
             self.handle_msgs(&mut msgs);
+            self.tick_engine();
             self.step_typing();
             let now = Instant::now();
             if now >= self.next_rescan {

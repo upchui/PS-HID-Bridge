@@ -64,7 +64,18 @@ impl Controller {
     }
 
     pub fn command(&mut self, action: Action) -> Vec<Notice> {
-        let fx = self.engine.command(action);
+        let fx = self.engine.command(action, Instant::now());
+        self.apply(fx, None)
+    }
+
+    /// When [`tick`](Self::tick) is due next, see [`Engine::deadline`].
+    pub fn deadline(&self) -> Option<Instant> {
+        self.engine.deadline()
+    }
+
+    /// Call when [`deadline`](Self::deadline) has passed (also fine earlier).
+    pub fn tick(&mut self, now: Instant) -> Vec<Notice> {
+        let fx = self.engine.tick(now);
         self.apply(fx, None)
     }
 

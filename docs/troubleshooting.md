@@ -24,6 +24,12 @@ The board sends key positions, not characters; the PlayStation turns them into c
 
 A normal user may not read keyboard and mouse raw. "Set up access" (in the wizard, and on the Input and Triggers pages) sets up a udev rule once with the administrator password; `pshb-cli list-devices` shows which devices can be read. See [Device access](../README.md#device-access).
 
+## Another program holds mouse or keyboard
+
+Some programs take a keyboard or mouse for themselves now and then (an exclusive grab): hotkey and dictation tools while their key is pressed, remappers such as keyd, kanata or input-remapper all the time. The bridge goes on all the same and takes such a device over as soon as the other program lets go; meanwhile its input goes to that program only. Held for more than a second, the app says so ("… is held exclusively by another program").
+
+The same combination in two programs: both react to it. TuxTalk, for example, has *Paste last dictation* on `Ctrl+Alt+P`, the bridge's default trigger: switching the bridge on then also pastes the last dictation on the PC. Give one of them another combination. With a remapper that holds the keyboard all the time, select its virtual keyboard on the Input page instead of the real one.
+
 ## The status page says "normal priority"
 
 The app did not get real-time priority: it asks rtkit, which desktops with PipeWire usually have, or sets it directly if the user may use `SCHED_FIFO` (e.g. via a `realtime` group). Input still works, with more variance under load. See [App](latency-pc.md#app).
