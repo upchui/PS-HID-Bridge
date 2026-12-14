@@ -344,8 +344,8 @@ class InteropTests(unittest.TestCase):
         import tempfile
         script = """
             tap A                 # inactive: must not arrive
-            combo Ctrl+Alt+P      # activate (after all keys are released)
-            wait 30
+            combo Ctrl+Alt+P      # activate (100 ms after all keys are released)
+            wait 150
             key LEFTSHIFT down
             tap H
             key LEFTSHIFT up
@@ -418,7 +418,8 @@ DISCOVERY_REQUEST = b"PSHBDISC\x01\x01" + bytes(54)
 def move_script(seconds: float) -> str:
     """Bridge on, "A" held, the mouse moving every 10 ms for `seconds`; then
     everything let go and the bridge off."""
-    steps = ["combo Ctrl+Alt+P", "wait 50", "key A down"]
+    # On 100 ms after the combination is let go (engine::SETTLE).
+    steps = ["combo Ctrl+Alt+P", "wait 150", "key A down"]
     steps += ["move 1 0", "wait 10"] * int(seconds * 100)
     steps += ["key A up", "wait 50", "combo Ctrl+Alt+P", "wait 100"]
     return "\n".join(steps) + "\n"

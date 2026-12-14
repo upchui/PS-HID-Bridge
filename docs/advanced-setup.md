@@ -44,7 +44,7 @@ Key names in combinations follow the **position on a US keyboard** (`Z` is the `
 
 ```
 combo Ctrl+Alt+P      # press and release the combination
-wait 30               # milliseconds
+wait 150              # milliseconds (the bridge goes on 100 ms after the release)
 key LEFTSHIFT down
 tap H
 key LEFTSHIFT up

@@ -945,15 +945,28 @@ fn cmd_replay(
     report_moves(&link);
     let mut ctl = Controller::new(Engine::new(ecfg), link.clone());
     for step in steps {
-        thread::sleep(step.delay);
+        sleep_ticking(&mut ctl, step.delay);
         for n in ctl.handle(step.event, Instant::now(), None) {
             println!("{}", notice_line(&ctl, n));
         }
     }
-    thread::sleep(Duration::from_millis(50));
+    sleep_ticking(&mut ctl, Duration::from_millis(50));
     ctl.shutdown();
     thread::sleep(Duration::from_millis(30));
     Ok(())
+}
+
+/// Sleep for `d`, and meanwhile let the engine act when it is due (an
+/// activation after the keys were released, see engine::SETTLE).
+fn sleep_ticking(ctl: &mut Controller, d: Duration) {
+    let until = Instant::now() + d;
+    while let Some(due) = ctl.deadline().filter(|t| *t <= until) {
+        thread::sleep(due.saturating_duration_since(Instant::now()));
+        for n in ctl.tick(Instant::now()) {
+            println!("{}", notice_line(ctl, n));
+        }
+    }
+    thread::sleep(until.saturating_duration_since(Instant::now()));
 }
 
 fn cmd_ping(ctx: &Ctx, board: &BoardArgs, count: u32, timeout: Duration) -> Result<(), String> {
