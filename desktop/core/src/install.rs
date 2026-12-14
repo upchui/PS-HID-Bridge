@@ -17,7 +17,7 @@
 //! (ksycoca): after installing or syncing, [`refresh_menu`] does, so the app
 //! shows in the menu (under Games) at once.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -303,14 +303,17 @@ pub fn sync(name: &str) -> Result<(), String> {
 pub fn host_command(program: impl AsRef<OsStr>) -> Command {
     use std::os::unix::process::CommandExt;
     let mut cmd = Command::new(program);
-    let appdir = std::env::var("APPDIR").ok().filter(|d| !d.is_empty());
-    for (key, value) in host_env(appdir.as_deref(), std::env::vars()) {
+    let appdir = std::env::var_os("APPDIR").filter(|d| !d.is_empty());
+    // (vars_os: a value that is no UTF-8, e.g. a folder name in Latin-1,
+    // would make vars() panic.)
+    for (key, value) in host_env(appdir.as_deref(), std::env::vars_os()) {
         match value {
             Some(v) => cmd.env(key, v),
             None => cmd.env_remove(key),
         };
     }
-    if let Some(dir) = std::env::var_os("OWD") {
+    // Not one deleted meanwhile: the program would not start at all.
+    if let Some(dir) = std::env::var_os("OWD").filter(|d| Path::new(d).is_dir()) {
         cmd.current_dir(dir);
     }
     cmd.process_group(0);
@@ -342,23 +345,35 @@ pub fn host_command(program: impl AsRef<OsStr>) -> Command {
 /// `appdir`: list variables lose their parts inside it (and go if nothing
 /// is left); the AppImage's own variables go.
 pub fn host_env(
-    appdir: Option<&str>,
-    vars: impl Iterator<Item = (String, String)>,
-) -> Vec<(String, Option<String>)> {
+    appdir: Option<&OsStr>,
+    vars: impl Iterator<Item = (OsString, OsString)>,
+) -> Vec<(OsString, Option<OsString>)> {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let inside = |part: &[u8], dir: &[u8]| part.windows(dir.len()).any(|w| w == dir);
     let mut out = Vec::new();
     for (key, value) in vars {
-        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD"].contains(&key.as_str()) {
+        if ["APPDIR", "APPIMAGE", "ARGV0", "OWD"]
+            .map(OsStr::new)
+            .contains(&key.as_os_str())
+        {
             out.push((key, None));
             continue;
         }
-        let Some(appdir) = appdir.filter(|d| value.contains(d)) else {
+        let Some(appdir) = appdir
+            .map(OsStr::as_bytes)
+            .filter(|d| !d.is_empty() && inside(value.as_bytes(), d))
+        else {
             continue;
         };
-        let kept: Vec<&str> = value.split(':').filter(|p| !p.contains(appdir)).collect();
+        let kept: Vec<&[u8]> = value
+            .as_bytes()
+            .split(|b| *b == b':')
+            .filter(|p| !inside(p, appdir))
+            .collect();
         if kept.iter().all(|p| p.is_empty()) {
             out.push((key, None));
         } else {
-            out.push((key, Some(kept.join(":"))));
+            out.push((key, Some(OsString::from_vec(kept.join(&b':')))));
         }
     }
     out
@@ -452,22 +467,6 @@ mod tests {
     }
 
     #[test]
-    fn menu_cache_behind_the_entry() {
-        let t = |s: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s);
-        assert!(cache_behind(t(100), &[t(50), t(90)]));
-        assert!(!cache_behind(t(100), &[t(50), t(110)]));
-        assert!(!cache_behind(t(100), &[]), "no cache: KDE builds one itself");
-    }
-
-    #[test]
-    fn outdated_records() {
-        assert!(record_outdated("Unknown", "1.0.90"));
-        assert!(record_outdated("1.0.89", "1.0.90"));
-        assert!(!record_outdated("1.0.90", "1.0.90"));
-        assert!(!record_outdated("v1.0.90", "1.0.90"));
-    }
-
-    #[test]
     fn programs_of_an_entry() {
         let me = "/home/a/.local/bin/PS-HID-Bridge-x86_64.AppImage";
         // Shelly 3.4
@@ -484,6 +483,22 @@ mod tests {
     }
 
     #[test]
+    fn menu_cache_behind_the_entry() {
+        let t = |s: u64| SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(s);
+        assert!(cache_behind(t(100), &[t(50), t(90)]));
+        assert!(!cache_behind(t(100), &[t(50), t(110)]));
+        assert!(!cache_behind(t(100), &[]), "no cache: KDE builds one itself");
+    }
+
+    #[test]
+    fn outdated_records() {
+        assert!(record_outdated("Unknown", "1.0.90"));
+        assert!(record_outdated("1.0.89", "1.0.90"));
+        assert!(!record_outdated("1.0.90", "1.0.90"));
+        assert!(!record_outdated("v1.0.90", "1.0.90"));
+    }
+
+    #[test]
     fn environment_for_programs_outside() {
         let vars = [
             ("PATH", "/tmp/.mount_PSabc/usr/bin:/usr/local/bin:/usr/bin"),
@@ -495,10 +510,15 @@ mod tests {
             ("ARGV0", "PS-HID-Bridge-x86_64.AppImage"),
             ("OWD", "/home/alex"),
         ]
-        .map(|(k, v)| (k.to_string(), v.to_string()));
-        let mut changes = host_env(Some("/tmp/.mount_PSabc"), vars.clone().into_iter());
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)));
+        let mut changes = host_env(Some(OsStr::new("/tmp/.mount_PSabc")), vars.clone().into_iter());
         changes.sort();
-        let change = |k: &str| changes.iter().find(|(key, _)| key == k).map(|(_, v)| v.clone());
+        let change = |k: &str| {
+            changes
+                .iter()
+                .find(|(key, _)| key == k)
+                .map(|(_, v)| v.as_ref().map(|v| v.to_str().unwrap().to_string()))
+        };
         assert_eq!(change("PATH"), Some(Some("/usr/local/bin:/usr/bin".into())));
         assert_eq!(change("LD_LIBRARY_PATH"), Some(None));
         assert_eq!(change("QT_PLUGIN_PATH"), Some(None));
@@ -508,5 +528,19 @@ mod tests {
         }
         // Not inside an AppImage: only its variables would go.
         assert!(host_env(None, vars[..4].iter().cloned()).is_empty());
+        // A value that is no UTF-8 (a folder name in Latin-1).
+        use std::os::unix::ffi::OsStringExt;
+        let latin1 = OsString::from_vec(b"/tmp/.mount_PSabc/usr/bin:/home/j\xf6rg/bin".to_vec());
+        let changes = host_env(
+            Some(OsStr::new("/tmp/.mount_PSabc")),
+            [(OsString::from("PATH"), latin1)].into_iter(),
+        );
+        assert_eq!(
+            changes,
+            vec![(
+                OsString::from("PATH"),
+                Some(OsString::from_vec(b"/home/j\xf6rg/bin".to_vec()))
+            )]
+        );
     }
 }

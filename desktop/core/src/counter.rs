@@ -10,8 +10,10 @@
 //! The regular refresh (when the counter comes within 30 s of the floor) is
 //! written by a background thread, so the packet being sent does not wait
 //! for the disk. Only a value that is not yet covered by the floor on disk
-//! (the first one after a start, or when the clock went backwards) waits for
-//! the write before it is used.
+//! (the first one after a start, when the clock jumped ahead, or when a
+//! refresh is still not written 30 s later) waits for the write before it
+//! is used; once per floor, so a disk that keeps failing (warned about) does
+//! not hold up every packet.
 //!
 //! The counter file is locked for as long as the counter exists: two
 //! processes with the same file (GUI and CLI, two GUIs) would otherwise use
@@ -38,6 +40,10 @@ pub struct TxCounter {
     start_floor: u64,
     /// Floor requested for the disk (always above every value handed out).
     floor: u64,
+    /// Floor known to be on disk (read again when a value reaches it).
+    covered: u64,
+    /// Floor last waited for (see the module documentation).
+    waited: u64,
     disk: Option<Disk>,
 }
 
@@ -297,6 +303,8 @@ impl TxCounter {
             last: 0,
             start_floor: floor,
             floor,
+            covered: floor,
+            waited: 0,
             disk,
         })
     }
@@ -315,13 +323,22 @@ impl TxCounter {
     pub fn next_at(&mut self, now_us: u64) -> u64 {
         let c = (self.last + 1).max(now_us).max(self.start_floor);
         self.last = c;
-        if c + FLOOR_REFRESH_US > self.floor {
+        let refresh = c + FLOOR_REFRESH_US > self.floor;
+        if refresh {
             self.floor = c + FLOOR_AHEAD_US;
-            if let Some(disk) = &self.disk {
-                // Not covered by the disk yet: a crash after sending could
-                // hand out this value again. Wait for the write first.
-                let uncovered = c >= disk.stored();
-                disk.request(self.floor, uncovered);
+        }
+        if let Some(disk) = &self.disk {
+            if c >= self.covered {
+                self.covered = disk.stored();
+            }
+            // Not covered by the disk yet: a crash after sending could hand
+            // out this value again. Wait for the write first.
+            if c >= self.covered && self.waited < self.floor {
+                disk.request(self.floor, true);
+                self.waited = self.floor;
+                self.covered = disk.stored();
+            } else if refresh {
+                disk.request(self.floor, false);
             }
         }
         c

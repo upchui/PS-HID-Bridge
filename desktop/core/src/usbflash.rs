@@ -250,10 +250,22 @@ pub fn mount(drive: &BootDrive) -> Result<PathBuf, String> {
     let proxy = zbus::blocking::Proxy::new(&conn, UDISKS, drive.object.as_str(), FILESYSTEM)
         .map_err(|e| format!("UDisks2: {e}"))?;
     let options: HashMap<&str, Value> = HashMap::new();
-    let path: String = proxy
-        .call("Mount", &(options,))
-        .map_err(|e| format!("Mounting {}: {e}", drive.device))?;
-    Ok(PathBuf::from(path))
+    let error = match proxy.call::<_, _, String>("Mount", &(options,)) {
+        Ok(path) => return Ok(PathBuf::from(path)),
+        Err(e) => e,
+    };
+    // An automounter (gvfs, udiskie, Plasma's) may have mounted it since it
+    // was found: then UDisks refuses ("already mounted"). Its folder then.
+    for _ in 0..10 {
+        if let Ok(Some(d)) = find_drive()
+            && d.object == drive.object
+            && let Some(m) = d.mount
+        {
+            return Ok(m);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Err(format!("Mounting {}: {error}", drive.device))
 }
 
 /// INFO_UF2.TXT of an RP2350 boot drive names the chip.
