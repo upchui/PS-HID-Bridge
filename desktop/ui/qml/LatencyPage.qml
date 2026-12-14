@@ -59,15 +59,17 @@ AppPage {
         return days ? `${days} d ${h} h` : h ? `${h} h ${m} min` : `${m} min ${s} s`;
     }
 
-    // Only while someone looks: not while the window is minimised, and with
-    // the bridge on not while it is behind the game either -- the board's
-    // web server would only add work next to the input path.
+    // Only while the window can be seen (not while it is minimised). With
+    // the bridge on behind the game (another window has the focus, which
+    // this one cannot get back while the bridge is on) every 30 s once the
+    // PlayStation fetched something, every 5 s until then: the board's web
+    // server shares the SPI bus with the input path.
+    readonly property bool behindGame: AppController.active && !page.Window.active
     Timer {
-        interval: 2000
+        interval: !page.behindGame ? 2000 : (page.d.usb_n || 0) > 0 ? 30000 : 5000
         repeat: true
         running: page.Window.window !== null && page.Window.window.visibility !== Window.Minimized
                  && page.Window.window.visibility !== Window.Hidden
-                 && (page.Window.active || !AppController.active)
         triggeredOnStart: true
         onTriggered: AppController.refreshBoardInfo()
     }

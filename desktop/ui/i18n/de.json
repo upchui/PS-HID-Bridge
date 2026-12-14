@@ -510,6 +510,8 @@
   "bridge on": "Bridge an",
   "cannot be kept awake on this system": "kann auf diesem System nicht wach gehalten werden",
   "checking + applying": "Prüfen + Anwenden",
+  "complete once the PlayStation fetches the input (PlayStation: %1)": "vollständig, sobald die PlayStation die Eingaben abholt (PlayStation: %1)",
+  "complete shortly after the first input that reaches the PlayStation": "vollständig kurz nach der ersten Eingabe, die bei der PlayStation ankommt",
   "complete while the bridge is on (and the board answers)": "vollständig, solange die Bridge an ist (und das Board antwortet)",
   "connected": "verbunden",
   "connected, in rest mode": "verbunden, im Ruhemodus",

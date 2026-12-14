@@ -15,14 +15,19 @@ AppPage {
     }
     title: I18n.tr("Status")
 
-    // Fast pings and the board's statistics only while someone looks: not
-    // while the window is minimised, and with the bridge on not while it is
-    // behind the game either (on the board they would add work next to the
-    // input path: the web server and the SPI bus).
-    readonly property bool shown: page.Window.window !== null
-                                  && page.Window.window.visibility !== Window.Minimized
-                                  && page.Window.window.visibility !== Window.Hidden
-                                  && (page.Window.active || !AppController.active)
+    // Only while the window can be seen: not while it is minimised.
+    readonly property bool visibleWindow: page.Window.window !== null
+                                          && page.Window.window.visibility !== Window.Minimized
+                                          && page.Window.window.visibility !== Window.Hidden
+    // The bridge is on while another window has the focus: switched on by a
+    // trigger or the window rule, the game in front (or this window on a
+    // second screen). The keyboard and the mouse go to the PlayStation then,
+    // so this window cannot get the focus back until the bridge is off.
+    readonly property bool behindGame: AppController.active && !page.Window.active
+    // Fast pings only while someone looks: with the bridge on not while it is
+    // behind the game (on the board they would add work next to the input
+    // path: the SPI bus).
+    readonly property bool shown: visibleWindow && !behindGame
     onShownChanged: AppController.setLatencyView(shown)
     Component.onCompleted: AppController.setLatencyView(shown)
     Component.onDestruction: AppController.setLatencyView(false)
@@ -43,10 +48,14 @@ AppPage {
     // PlayStation's millisecond (worked out by the app from the board's
     // cutoff, -1 = older firmware): what the measured value evens out to.
     readonly property int fetchAvgUs: typeof boardInfo.fetch_avg_us === "number" ? boardInfo.fetch_avg_us : -1
+    // The board's statistics every 5 s; behind the game only until the
+    // PlayStation's fetch is known, then every 30 s (the board's web server
+    // shares the SPI bus with the input path). Behind the game too: the
+    // bridge is often switched on from there, the tile stayed empty without.
     Timer {
-        interval: 5000
+        interval: page.behindGame && page.fetchUs >= 0 ? 30000 : 5000
         repeat: true
-        running: page.shown && AppController.connected
+        running: page.visibleWindow && AppController.connected
         triggeredOnStart: true
         onTriggered: AppController.refreshBoardInfo()
     }
@@ -62,6 +71,18 @@ AppPage {
     readonly property int boardUs: diag.ready_n > 0 ? diag.ready_p50 : -1
     readonly property int fetchUs: diag.usb_n > 0 ? diag.usb_p50 : -1
     readonly property int waitUs: fetchUs >= 0 && boardUs >= 0 ? Math.max(0, fetchUs - boardUs) : -1
+
+    // Why the way to the PlayStation is not complete yet.
+    function missing() {
+        if (!AppController.connected || !AppController.active)
+            return I18n.tr("complete while the bridge is on (and the board answers)");
+        if (AppController.boardInfoError !== "")
+            return I18n.trf("The board did not answer: %1", AppController.boardInfoError);
+        if (AppController.boardUsb !== "" && AppController.boardUsb !== "PlayStation connected")
+            return I18n.trf("complete once the PlayStation fetches the input (PlayStation: %1)",
+                            Style.playStationInText(AppController.boardUsb));
+        return I18n.tr("complete shortly after the first input that reaches the PlayStation");
+    }
 
     readonly property var triggers: JSON.parse(AppController.triggersJson)
     readonly property string level: AppController.active ? "ok" : AppController.connected ? "accent" : ""
@@ -427,7 +448,7 @@ AppPage {
             value: complete ? "≈ " + Style.us(page.pcUs + page.netUs + page.fetchUs) : "–"
             aside: averageUs >= 0 ? I18n.trf("on average ≈ %1", Style.us(averageUs)) : ""
             asideLevel: averageUs >= 0 && averageUs < 1000 ? "ok" : ""
-            detail: !complete ? I18n.tr("complete while the bridge is on (and the board answers)")
+            detail: !complete ? page.missing()
                     : averageUs >= 0 ? I18n.tr("measured, and what it evens out to over time: from the input reaching this PC to the PlayStation fetching the report")
                     : I18n.tr("typical: from the input reaching this PC to the PlayStation fetching the report")
             // Only with every part known: a bar of some parts would look
