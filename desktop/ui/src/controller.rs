@@ -1617,10 +1617,10 @@ impl qobject::AppController {
         // the old address (or the other way round) would not connect at the
         // next start.
         let old_key = new_key.and_then(|_| config::load_psk(&key_path).ok());
-        if let Some(k) = &new_key {
-            if let Err(e) = config::save_psk(&key_path, k) {
-                return QString::from(&e);
-            }
+        if let Some(k) = &new_key
+            && let Err(e) = config::save_psk(&key_path, k)
+        {
+            return QString::from(&e);
         }
         // The MAC address of a board picked from the search; else learned
         // when it answers (the link asks it, see apply_status).

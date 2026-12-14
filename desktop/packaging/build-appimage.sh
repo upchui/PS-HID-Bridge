@@ -20,6 +20,10 @@ python3 "$ROOT/tools/changelog.py" -o "$PSHB_CHANGELOG"
 
 cd "$ROOT/desktop"
 cargo build --release --locked -p ps-hid-bridge
+# The app's crate needs Qt, so only here are its lints checked (make
+# test-desktop checks the core). Release, like the build: the build scripts'
+# output (cxx-qt) is shared.
+cargo clippy --release --locked -p ps-hid-bridge -- -D warnings
 
 rm -rf "$APPDIR"
 mkdir -p "$ROOT/out" "$APPDIR/usr/share/metainfo"
