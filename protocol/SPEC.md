@@ -157,7 +157,7 @@ The board creates a new **session id** from the TRNG on every boot. After a rest
 ## Behaviour of the app
 
 1. Send PING every 250 ms until a PONG arrives; take the `session_id` from it.
-2. Send an INPUT on every change, on average at most one per millisecond (two in a row are allowed, so a 1000 Hz mouse whose reports jitter a little is never held back). Motion that has to wait is summed up; whatever does not fit into i16 (i8 for the wheels) goes into the next packet.
+2. Send an INPUT on every change, on average at most one per 0.8 ms (three in a row are allowed). A 1000 Hz mouse is never held back that way, also not when its clock runs a little fast or key changes come in between; with exactly one per millisecond, one key change during continuous motion would make every mouse report after it wait. Motion that has to wait is summed up; whatever does not fit into i16 (i8 for the wheels) goes into the next packet.
 3. While the bridge is active: HEARTBEAT if no INPUT or HEARTBEAT was sent for 50 ms (pings do not count).
 4. PING every second (every 200 ms while the latency view is open); PING_TIMED instead once a PONG has status bit 4, as long as the last PONG is less than 2 s old. If the `session_id` in a PONG changes, use the new one from now on and send the full state again.
 5. When deactivating, on "release all" and when closing: INPUT with `RELEASE_ALL`, once.

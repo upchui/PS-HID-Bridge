@@ -435,7 +435,7 @@ AppPage {
                     { name: I18n.tr("waiting for the PlayStation's poll"), value: page.waitUs, series: 3 }
                 ]
             }
-            help: I18n.tr("Medians of each part, added up. This PC: input event to packet sent (last 1000 packets). Network: PC → board, measured with the board's time stamps (last 120 answers: about 24 s while this page is open, it pings five times a second). Board: packet arrived to report ready. Waiting: until the PlayStation fetches the report; it polls once per millisecond. The board's parts count since it started or since \"Start over\" on the Latency page. Not included: the time until this PC fetches the report from the mouse or keyboard (their own USB polling).")
+            help: I18n.tr("Medians of each part, added up. This PC: input event to packet sent (last 1000 packets). Network: PC → board, measured with the board's time stamps (last 120 answers: about 24 s while this page is open, it pings five times a second). Board: packet arrived to report ready. Waiting: until the PlayStation fetches the report; it polls once per millisecond. With a 1000 Hz mouse that depends on where the mouse's reports fall within the PlayStation's millisecond: from about 0.1 ms to just over 1 ms. That point moves slowly by itself (the PC and the PlayStation each have their own clock), so the value differs from one time to the next and evens out at about half a millisecond. The board's parts count since it started or since \"Start over\" on the Latency page. Not included: the time until this PC fetches the report from the mouse or keyboard (their own USB polling).")
         }
     }
 

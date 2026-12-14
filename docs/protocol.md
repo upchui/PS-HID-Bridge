@@ -65,7 +65,7 @@ sequenceDiagram
 - **Keys and buttons are a state, not events.** Every INPUT carries all keys held at that moment (up to six, plus the modifier keys such as Shift) and all mouse buttons. If a packet gets lost, the next packet or heartbeat has the right state anyway.
 - **Every change is sent, in order.** A key tapped for less than a millisecond still makes two packets, down and up, so the PlayStation sees the tap. Up to 64 changes can wait to be sent; should the app ever fall further behind, it drops the oldest.
 - **Motion and wheels are relative.** The app adds up what the mouse reports until the next packet goes out. What does not fit into one packet (±32767 per axis, ±127 for the wheels) goes into the next one.
-- **At most one packet per millisecond on average**, two in a row allowed. A 1000 Hz mouse whose reports come a little unevenly is never held back, and a burst of events cannot flood the network. Motion that has to wait meanwhile is added up.
+- **At most one packet per 0.8 ms on average**, three in a row allowed. A 1000 Hz mouse is never held back, also not when its reports come a little unevenly or faster than exactly 1000 per second, or key presses come in between; a burst of events cannot flood the network. Motion that has to wait meanwhile is added up (a mouse faster than 1000 Hz: one packet per 0.8 ms).
 - **Heartbeat.** While the bridge is on, a HEARTBEAT goes out whenever no INPUT or HEARTBEAT was sent for 50 ms (pings do not count). It tells the board that the app is still there and repeats the keys held.
 - **Letting go.** Switching the bridge off sends one INPUT with the flag RELEASE_ALL, and the board lets go of everything. "Release all keys" and closing the app send it too.
 

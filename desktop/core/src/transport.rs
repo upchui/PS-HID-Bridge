@@ -3,9 +3,12 @@
 //! Input goes out from the thread that produced it: [`Link::set_state`] and
 //! [`Link::add_motion`] encrypt and send right away when the rate limit
 //! allows it, so an event costs no hand-over to another thread. The rate
-//! limit allows on average one INPUT per millisecond with bursts of two
-//! (GCRA), so a 1000 Hz mouse whose reports jitter a little is never held
-//! back, while faster mice are combined into one packet per millisecond.
+//! limit (GCRA) allows on average one INPUT per 0.8 ms with bursts of
+//! three: a 1000 Hz mouse is never held back, also not when its clock runs
+//! a little fast or key presses come in between (with exactly one per
+//! millisecond, a single key press during continuous motion made every
+//! mouse report after it wait for the limit), while faster mice are
+//! combined into one packet per 0.8 ms.
 //!
 //! A timer thread sends what has to wait: input held back by the rate limit,
 //! a HEARTBEAT with the full key state when nothing else was sent for 50 ms
@@ -41,8 +44,12 @@ use crate::protocol::{
 };
 use crate::rt;
 
-/// Upper bound for key states waiting to be sent (one per millisecond).
+/// Upper bound for key states waiting to be sent (one per send interval).
 const MAX_QUEUED_STATES: usize = 64;
+
+/// Packets the rate limit lets out at once after a pause (see
+/// [`LinkConfig::min_send_interval`]).
+const SEND_BURST: u32 = 3;
 
 /// How many latency samples (input event -> packet sent) are kept.
 pub const LATENCY_HISTORY: usize = 1000;
@@ -69,7 +76,9 @@ pub struct LinkConfig {
     pub counter_store: Option<PathBuf>,
     pub heartbeat: Duration,
     pub ping_interval: Duration,
-    /// Average spacing of INPUT packets (bursts of two are allowed).
+    /// Average spacing of INPUT packets (bursts of [`SEND_BURST`] are
+    /// allowed). Shorter than a 1000 Hz mouse's: the debt a key press adds
+    /// is paid off during motion, so mouse reports never wait.
     pub min_send_interval: Duration,
     /// Run the timer thread with real-time priority (see [`crate::rt`]).
     pub realtime: bool,
@@ -85,7 +94,7 @@ impl LinkConfig {
             counter_store: None,
             heartbeat: Duration::from_millis(50),
             ping_interval: Duration::from_secs(1),
-            min_send_interval: Duration::from_millis(1),
+            min_send_interval: Duration::from_micros(800),
             realtime: false,
             follow: None,
         }
@@ -329,7 +338,7 @@ impl Link {
             key: PacketKey::new(&cfg.key),
             counter,
             heartbeat: cfg.heartbeat,
-            interval: cfg.min_send_interval,
+            limit: RateLimit::new(cfg.min_send_interval, now),
             current: KeyState::default(),
             queue: VecDeque::new(),
             motion: Motion::default(),
@@ -339,7 +348,6 @@ impl Link {
             board_state: None,
             sent_session: None,
             last_send: now - Duration::from_secs(1),
-            tat: now,
             ping_interval: cfg.ping_interval,
             next_ping: now,
             ping_seq: 0,
@@ -816,6 +824,36 @@ impl Motion {
     }
 }
 
+/// Rate limit for INPUT packets (GCRA): on average one per `interval`,
+/// bursts of [`SEND_BURST`] after a pause.
+struct RateLimit {
+    interval: Duration,
+    /// Theoretical arrival time of the next packet.
+    tat: Instant,
+}
+
+impl RateLimit {
+    fn new(interval: Duration, now: Instant) -> Self {
+        Self { interval, tat: now }
+    }
+
+    /// A packet may go out up to [`SEND_BURST`] - 1 intervals early.
+    fn allows(&self, now: Instant) -> bool {
+        now + self.interval * (SEND_BURST - 1) >= self.tat
+    }
+
+    /// When [`allows`](Self::allows) becomes true.
+    fn allowed_at(&self, now: Instant) -> Instant {
+        self.tat
+            .checked_sub(self.interval * (SEND_BURST - 1))
+            .unwrap_or(now)
+    }
+
+    fn sent(&mut self, now: Instant) {
+        self.tat = self.tat.max(now) + self.interval;
+    }
+}
+
 /// Everything about sending, behind one mutex.
 ///
 /// Key/button states are absolute, but every distinct state is sent in
@@ -828,7 +866,7 @@ struct Tx {
     key: PacketKey,
     counter: TxCounter,
     heartbeat: Duration,
-    interval: Duration,
+    limit: RateLimit,
     current: KeyState,                        // latest requested state
     queue: VecDeque<(KeyState, Option<u64>)>, // not yet sent, oldest first, with event time
     motion: Motion,
@@ -838,8 +876,6 @@ struct Tx {
     board_state: Option<KeyState>, // what we last sent
     sent_session: Option<u64>,
     last_send: Instant,
-    /// Rate limit (GCRA): theoretical arrival time of the next packet.
-    tat: Instant,
     ping_interval: Duration,
     next_ping: Instant,
     ping_seq: u32,
@@ -869,11 +905,6 @@ impl Tx {
                 && (!self.queue.is_empty()
                     || !self.motion.is_zero()
                     || self.board_state != Some(self.current)))
-    }
-
-    /// Bursts of two: a packet may go out up to one interval early.
-    fn may_send(&self, now: Instant) -> bool {
-        now + self.interval >= self.tat
     }
 
     fn send(&mut self, shared: &Shared, ptype: PacketType, payload: &[u8], now: Instant) {
@@ -907,7 +938,7 @@ impl Tx {
         }
         if !matches!(ptype, PacketType::Ping | PacketType::PingTimed) {
             self.last_send = now;
-            self.tat = self.tat.max(now) + self.interval;
+            self.limit.sent(now);
         }
     }
 
@@ -970,7 +1001,7 @@ impl Tx {
         }
         if let Some(sid) = session {
             let mut sent = false;
-            while self.wants_input() && (force || self.may_send(now)) {
+            while self.wants_input() && (force || self.limit.allows(now)) {
                 self.send_input(shared, sid, now);
                 sent = true;
                 if force {
@@ -1027,7 +1058,7 @@ impl Tx {
         let mut due = self.next_ping;
         if session.is_some() {
             if self.wants_input() {
-                due = due.min(self.tat.checked_sub(self.interval).unwrap_or(now));
+                due = due.min(self.limit.allowed_at(now));
             }
             if self.active {
                 due = due.min(self.last_send + self.heartbeat);
@@ -1626,7 +1657,7 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_allows_bursts_of_two() {
+    fn rate_limit_allows_bursts_of_three() {
         let mut board = FakeBoard::new();
         let link = Link::start(LinkConfig::new(board.addr(), KEY)).unwrap();
         board.run_for(Duration::from_millis(50));
@@ -1654,8 +1685,59 @@ mod tests {
             .filter(|k| *k != 0)
             .collect();
         assert_eq!(keys, vec![0x04, 0x05, 0x06, 0x07, 0x08, 0x09]);
-        // Six states: two at once, then one per millisecond.
-        assert!(start.elapsed() >= Duration::from_millis(4));
+        // Six states: three at once, then one per interval.
+        assert!(start.elapsed() >= Duration::from_micros(2400));
+    }
+
+    #[test]
+    fn a_1000_hz_mouse_never_waits_for_the_rate_limit() {
+        let cfg = LinkConfig::new("127.0.0.1:1".parse().unwrap(), KEY);
+        let start = Instant::now();
+        let mut limit = RateLimit::new(cfg.min_send_interval, start);
+        // Ten seconds of continuous motion from a mouse whose clock runs
+        // 100 ppm fast, its reports up to 50 µs late, with a key going
+        // down and up (two more packets) every 100 ms.
+        let period = Duration::from_nanos(999_900);
+        let mut next_key = start + Duration::from_millis(50);
+        for i in 0..10_000u32 {
+            let jitter = Duration::from_micros(u64::from(i * 37 % 50));
+            let now = start + period * i + jitter;
+            assert!(limit.allows(now), "mouse report {i} held back");
+            limit.sent(now);
+            if now >= next_key {
+                for up in [false, true] {
+                    let at = now + Duration::from_micros(if up { 300 } else { 100 });
+                    assert!(
+                        limit.allows(at),
+                        "key {} held back",
+                        if up { "up" } else { "down" }
+                    );
+                    limit.sent(at);
+                }
+                next_key += Duration::from_millis(100);
+            }
+        }
+    }
+
+    #[test]
+    fn rate_limit_combines_what_comes_faster() {
+        let start = Instant::now();
+        let interval = Duration::from_micros(800);
+        let mut limit = RateLimit::new(interval, start);
+        // An 8000 Hz mouse: SEND_BURST packets at once, then one per interval.
+        let mut sent = Vec::new();
+        for i in 0..800u32 {
+            let now = start + Duration::from_micros(125) * i;
+            if limit.allows(now) {
+                limit.sent(now);
+                sent.push(now - start);
+            }
+        }
+        let us: Vec<u128> = sent.iter().map(|d| d.as_micros()).collect();
+        assert_eq!(us[..3], [0, 125, 250]);
+        // Then on average one per interval: 100 ms / 0.8 ms after the burst.
+        let later = us.len() - SEND_BURST as usize;
+        assert!((123..=125).contains(&later), "{later} packets after the burst");
     }
 
     #[test]
