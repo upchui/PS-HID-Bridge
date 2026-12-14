@@ -23,6 +23,10 @@ AppPage {
     readonly property var st: info ? info.status : ({})
     readonly property var clk: info ? info.clock : ({})
     readonly property bool have: info !== null
+    // Packet -> fetched on average over every point within the
+    // PlayStation's millisecond (worked out by the app, see StatusPage.qml;
+    // undefined with older firmware).
+    readonly property var fetchAvg: info && typeof info.fetch_avg_us === "number" ? info.fetch_avg_us : undefined
     // The board did not answer the last request: what is shown is its last
     // answer (dimmed, see the banner).
     readonly property bool stale: have && AppController.boardInfoError !== ""
@@ -153,7 +157,9 @@ AppPage {
             icon: "gamepad"
             label: I18n.tr("PlayStation fetch")
             value: page.d.usb_n ? page.us(page.d.usb_p50) : "–"
-            detail: page.d.usb_n ? I18n.trf("median · 99\u00a0% below %1", page.us(page.d.usb_p99)) : I18n.tr("no reports yet")
+            detail: !page.d.usb_n ? I18n.tr("no reports yet")
+                    : I18n.trf("median · 99\u00a0% below %1", page.us(page.d.usb_p99))
+                      + (page.fetchAvg !== undefined ? " · " + I18n.trf("on average ≈ %1", page.us(page.fetchAvg)) : "")
         }
         StatTile {
             icon: "network"
@@ -237,6 +243,15 @@ AppPage {
             Layout.topMargin: 8
             lead: page.d.mouse_lead_us || 0
             floor: page.d.mouse_floor_us || 0
+        }
+        Controls.Label {
+            Layout.fillWidth: true
+            visible: (page.d.mouse_cutoff_us || 0) > 0 && page.fetchAvg !== undefined
+            wrapMode: Text.WordWrap
+            color: Style.muted
+            text: I18n.trf("A packet the board notices less than %1 before a fetch takes the next one (reading and decrypting it, then a safe margin). "
+                           + "On average over every point within the millisecond, packet → fetched takes about %2.",
+                           page.us(page.d.mouse_cutoff_us), page.us(page.fetchAvg))
         }
         Controls.Label {
             Layout.fillWidth: true

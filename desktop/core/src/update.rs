@@ -639,6 +639,26 @@ fn board_challenge(agent: &ureq::Agent, base: &str) -> Result<[u8; 16], Failure>
         .ok_or_else(|| "Board: invalid challenge".into())
 }
 
+/// Packet -> fetched by the PlayStation in µs, on average over every point
+/// within its millisecond, from the board's diagnostics ([`BoardApi::diag`]).
+/// The PlayStation fetches once per millisecond, so a packet waits for the
+/// next fetch: half a millisecond on average, plus a whole one when it
+/// arrives less than the board's cutoff before a fetch (`mouse_cutoff_us`
+/// from being noticed, `detect_p50` until then) and when the PlayStation
+/// skips a fetch. With a 1000 Hz mouse the measured median stays near one
+/// point within the millisecond for a while (the mouse and the PlayStation
+/// each keep time with their own clock); this is what it evens out to.
+/// None from firmware that does not tell its cutoff.
+pub fn fetch_average_us(diag: &serde_json::Value) -> Option<u64> {
+    let n = |k: &str| diag.get(k).and_then(serde_json::Value::as_u64);
+    let cutoff = n("mouse_cutoff_us").filter(|c| *c > 0)?;
+    let skipped = match (n("mouse_host_skips"), n("mouse_fetches")) {
+        (Some(skips), Some(fetches)) if fetches > 0 => 1000 * skips.min(fetches) / fetches,
+        _ => 0,
+    };
+    Some(500 + n("detect_p50").unwrap_or(0) + cutoff + skipped)
+}
+
 /// The board's web API with the key instead of the web password: status,
 /// latency diagnostics and the clock speeds (protocol/SPEC.md "Signed
 /// requests"). Every signed request fetches its own challenge first.
@@ -1230,5 +1250,22 @@ mod tests {
         // A name that could leave the folder is refused before anything happens.
         assert!(avatar_file("../x", &dir, day, never).is_err());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fetch_average_over_the_millisecond() {
+        // Older firmware: no cutoff, no average.
+        assert_eq!(fetch_average_us(&serde_json::json!({ "detect_p50": 4 })), None);
+        assert_eq!(
+            fetch_average_us(&serde_json::json!({ "mouse_cutoff_us": 0 })),
+            None
+        );
+        // Half a millisecond, the cutoff from arrival, the skipped fetches.
+        let d = serde_json::json!({
+            "mouse_cutoff_us": 90, "detect_p50": 4, "mouse_host_skips": 7, "mouse_fetches": 1000
+        });
+        assert_eq!(fetch_average_us(&d), Some(500 + 94 + 7));
+        let d = serde_json::json!({ "mouse_cutoff_us": 90, "mouse_fetches": 0 });
+        assert_eq!(fetch_average_us(&d), Some(590));
     }
 }

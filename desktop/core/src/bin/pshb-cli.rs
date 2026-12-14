@@ -1335,6 +1335,13 @@ fn cmd_board(
             n("mouse_lead_us")
         );
     }
+    if let Some(avg) = update::fetch_average_us(&diag) {
+        println!(
+            "A packet noticed less than {} µs before a poll takes the next one; on average over \
+             the millisecond, packet -> fetched takes about {avg} µs",
+            n("mouse_cutoff_us")
+        );
+    }
     Ok(())
 }
 

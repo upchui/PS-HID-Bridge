@@ -3030,7 +3030,12 @@ impl qobject::AppController {
                     let clock = api.clock()?;
                     let diag = api.diag()?;
                     let status = api.status()?;
-                    Ok(serde_json::json!({ "status": status, "diag": diag, "clock": clock }).to_string())
+                    // Worked out here, shown by the Status and Latency pages.
+                    let fetch_avg_us = update::fetch_average_us(&diag);
+                    Ok(serde_json::json!({
+                        "status": status, "diag": diag, "clock": clock, "fetch_avg_us": fetch_avg_us
+                    })
+                    .to_string())
                 });
                 let _ = done.queue(move |mut obj| {
                     obj.as_mut().set_board_info_busy(false);

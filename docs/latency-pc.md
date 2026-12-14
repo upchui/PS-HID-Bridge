@@ -47,6 +47,7 @@ Core 0 handles nothing but USB and the input socket; network management and the 
   - Whether the processor is kept awake.
   - "Network latency to the board": the time a packet takes from this PC to the board (PC → board), with the round trip (there and back) underneath. Answers to pings sent before the board answered for the first time (address resolution still running) stay out of these statistics.
   - "Input → PlayStation": adds up the medians of the whole way from the input reaching this PC to the PlayStation fetching the report (this PC, network, board, waiting for the PlayStation's poll).
+  - Next to it, "on average": the same with the wait for the poll averaged over every point within the PlayStation's millisecond: half a millisecond, plus a whole one for an input that arrives later than the board's cutoff before a fetch (`mouse_cutoff_us` in `/api/diag`, plus the time until the board notices the packet), plus the fetches the PlayStation skips. With a 1000 Hz mouse the measured median stays near one point for a while; this is what it evens out to. Shown with board firmware that reports the cutoff.
 
   The Latency page sums it up under "This PC". On the command line: `pshb-cli run --stats`.
 - **PC → board time:**
@@ -63,6 +64,7 @@ Core 0 handles nothing but USB and the input socket; network management and the 
   - Mouse reports are filled shortly before the PlayStation fetches them (once per millisecond), not right after the previous fetch.
   - The board learns when the fetches happen and fills the report shortly before, at least as long before as its main loop was away from USB at most lately plus 20 µs (at least 40 µs), so the report carries all motion up to then.
   - A packet that arrives meanwhile is not left behind: while it is being read and decrypted (about 40–50 µs), the report waits for it if it can still go to USB 40 µs before the fetch afterwards. Only motion that arrives later than that, about 60–70 µs before the fetch, takes the next one.
+  - `make test-firmware` runs this against an emulated PlayStation (`firmware/tests/emu/test_hid_out.c`: the real `hid_out.c`, a fake USB controller, a host polling once per millisecond, inputs at every point within its millisecond, with jitter, late ones and pauses).
   - On average an input waits half a millisecond plus that. With a 1000 Hz mouse the wait stays about the same for a while, anything from 0.1 to 1.1 ms, and moves slowly: the PC's and the PlayStation's USB clocks differ by a few millionths (README, "The PlayStation's poll").
   - A poll the PlayStation skips (about 1 %) is counted but does not make the lead longer.
   - For comparison: `make firmware FW_CMAKE_ARGS=-DPSHB_MOUSE_LATE_ARM=OFF`.

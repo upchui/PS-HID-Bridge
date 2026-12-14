@@ -4,7 +4,8 @@ import QtQuick.Layouts
 import PSHIDBridge
 
 // A tile with an icon, a label (and a "?" next to it if `help` is set), a
-// big value and a line below.
+// big value (with `aside` a second, smaller one next to it, coloured by
+// `asideLevel`) and a line below.
 Rectangle {
     id: tile
 
@@ -12,6 +13,8 @@ Rectangle {
     property string label
     property string value
     property string detail
+    property string aside: ""
+    property string asideLevel: ""
     property string level: ""
     property string help: ""
     default property alias extra: extraColumn.data
@@ -63,14 +66,29 @@ Rectangle {
                 Layout.fillWidth: true
             }
         }
-        Controls.Label {
+        RowLayout {
             Layout.fillWidth: true
             Layout.topMargin: 4
-            text: tile.value
-            color: tile.level === "bad" || tile.level === "warn" ? Style.stateColor(tile.level) : Style.text
-            font.pointSize: Style.fontSize * 1.45
-            font.weight: Font.DemiBold
-            elide: Text.ElideRight
+            spacing: 12
+            Controls.Label {
+                Layout.fillWidth: tile.aside === ""
+                Layout.alignment: Qt.AlignBaseline
+                text: tile.value
+                color: tile.level === "bad" || tile.level === "warn" ? Style.stateColor(tile.level) : Style.text
+                font.pointSize: Style.fontSize * 1.45
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Controls.Label {
+                visible: tile.aside !== ""
+                Layout.fillWidth: true
+                Layout.alignment: Qt.AlignBaseline
+                text: tile.aside
+                color: tile.asideLevel === "" ? Style.muted : Style.stateColor(tile.asideLevel)
+                font.pointSize: Style.fontSize * 1.1
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
         }
         Controls.Label {
             Layout.fillWidth: true

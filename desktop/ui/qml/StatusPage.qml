@@ -30,14 +30,19 @@ AppPage {
     // The board's own measurements (signed request, see LatencyPage.qml):
     // its part of the way to the PlayStation.
     // Not while the board is gone: its last answer would look current.
-    readonly property var diag: {
+    readonly property var boardInfo: {
         try {
             return AppController.boardInfoJson === "" || !AppController.connected ? ({})
-                 : (JSON.parse(AppController.boardInfoJson).diag || ({}));
+                 : JSON.parse(AppController.boardInfoJson);
         } catch (e) {
             return ({});
         }
     }
+    readonly property var diag: boardInfo.diag || ({})
+    // Packet -> fetched on average over every point within the
+    // PlayStation's millisecond (worked out by the app from the board's
+    // cutoff, -1 = older firmware): what the measured value evens out to.
+    readonly property int fetchAvgUs: typeof boardInfo.fetch_avg_us === "number" ? boardInfo.fetch_avg_us : -1
     Timer {
         interval: 5000
         repeat: true
@@ -418,9 +423,13 @@ AppPage {
             Layout.columnSpan: tiles.columns
             icon: "gamepad"
             label: I18n.tr("Input → PlayStation")
+            readonly property int averageUs: complete && page.fetchAvgUs >= 0 ? page.pcUs + page.netUs + page.fetchAvgUs : -1
             value: complete ? "≈ " + Style.us(page.pcUs + page.netUs + page.fetchUs) : "–"
-            detail: complete ? I18n.tr("typical: from the input reaching this PC to the PlayStation fetching the report")
-                    : I18n.tr("complete while the bridge is on (and the board answers)")
+            aside: averageUs >= 0 ? I18n.trf("on average ≈ %1", Style.us(averageUs)) : ""
+            asideLevel: averageUs >= 0 && averageUs < 1000 ? "ok" : ""
+            detail: !complete ? I18n.tr("complete while the bridge is on (and the board answers)")
+                    : averageUs >= 0 ? I18n.tr("measured, and what it evens out to over time: from the input reaching this PC to the PlayStation fetching the report")
+                    : I18n.tr("typical: from the input reaching this PC to the PlayStation fetching the report")
             // Only with every part known: a bar of some parts would look
             // like the whole. Each part keeps its colour.
             StageBar {
@@ -435,7 +444,7 @@ AppPage {
                     { name: I18n.tr("waiting for the PlayStation's poll"), value: page.waitUs, series: 3 }
                 ]
             }
-            help: I18n.tr("Medians of each part, added up. This PC: input event to packet sent (last 1000 packets). Network: PC → board, measured with the board's time stamps (last 120 answers: about 24 s while this page is open, it pings five times a second). Board: packet arrived to report ready. Waiting: until the PlayStation fetches the report; it polls once per millisecond. With a 1000 Hz mouse that depends on where the mouse's reports fall within the PlayStation's millisecond: from about 0.1 ms to just over 1 ms. That point moves slowly by itself (the PC and the PlayStation each have their own clock), so the value differs from one time to the next and evens out at about half a millisecond. The board's parts count since it started or since \"Start over\" on the Latency page. Not included: the time until this PC fetches the report from the mouse or keyboard (their own USB polling).")
+            help: I18n.tr("Medians of each part, added up. This PC: input event to packet sent (last 1000 packets). Network: PC → board, measured with the board's time stamps (last 120 answers: about 24 s while this page is open, it pings five times a second). Board: packet arrived to report ready. Waiting: until the PlayStation fetches the report; it polls once per millisecond. With a 1000 Hz mouse that depends on where the mouse's reports fall within the PlayStation's millisecond: from about 0.1 ms to just over 1 ms. That point moves slowly by itself (the PC and the PlayStation each have their own clock), so the value differs from one time to the next and evens out at about half a millisecond. \"On average\" is what the whole evens out to: the wait for the poll averaged over every point within the millisecond, with the board's cutoff (an input that arrives later than that before a fetch takes the next one) and the fetches the PlayStation skips; shown with current board firmware. The board's parts count since it started or since \"Start over\" on the Latency page. Not included: the time until this PC fetches the report from the mouse or keyboard (their own USB polling).")
         }
     }
 

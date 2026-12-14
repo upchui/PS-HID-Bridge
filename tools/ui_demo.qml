@@ -150,7 +150,7 @@ Main {
         const diag = {
             rounds: 9876543, datagrams: 12345678, core0_spi: 98765432, cr_busy: 12,
             mouse_inputs: 8765432, mouse_waits: 765432, mouse_fetches: 87654321, mouse_misses: 123456,
-            mouse_lead_us: 169, mouse_host_skips: 4321, mouse_floor_us: 163,
+            mouse_lead_us: 169, mouse_host_skips: 4321, mouse_floor_us: 163, mouse_cutoff_us: 92,
             crypto_min_ns: 9800, crypto_avg_ns: 10450, crypto_max_ns: 98765, crypto_fast: true,
             crypto_helped: 7654321, crypto_alone: 123456, spi_hz: 37500000, bus_timeouts: 3
         };
@@ -169,6 +169,7 @@ Main {
                 rx_ok: 123456789, rx_auth_fail: 12345, rx_replay: 2345, rx_filtered: 345, rx_malformed: 45
             },
             diag: diag,
+            fetch_avg_us: 598,
             clock: { cpu_mhz: 200, spi_fast: true, cpu_hz: 150000000, spi_hz: 25000000,
                      cpu_fell_back: true, spi_fast_failed: true }
         };
