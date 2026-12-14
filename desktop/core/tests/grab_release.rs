@@ -472,6 +472,10 @@ fn device_held_by_another_program_is_taken_over_once_free() {
     drop(other);
     thread::sleep(Duration::from_millis(400)); // retried every 250 ms by now
     rig.assert_all_grabbed("taken over after the other program");
+    svc.wait_for(
+        "the message about the busy device goes",
+        |e| matches!(e, ServiceEvent::ErrorGone(t) if t.contains("PSHB grab test Keyboard")),
+    );
     svc.send(ServiceCmd::Action(Action::Off));
     svc.wait_notice(Notice::Deactivated);
     rig.assert_all_free("off");

@@ -821,8 +821,8 @@ fn cmd_run(
                         eprintln!("{text}");
                     }
                 }
-                InputMsg::GrabTaken { name, waited, .. } => {
-                    if waited >= input::GRAB_WAIT_REPORT {
+                InputMsg::GrabTaken { name, reported, .. } => {
+                    if reported {
                         eprintln!("\u{201c}{name}\u{201d} is free again and taken over.");
                     }
                 }

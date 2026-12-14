@@ -157,6 +157,10 @@ pub enum ServiceEvent {
         reason: MoveReason,
     },
     Error(String),
+    /// The problem reported with this [`ServiceEvent::Error`] text is over
+    /// (a device another program held is taken over): the GUI takes it
+    /// away if it still shows it.
+    ErrorGone(String),
 }
 
 /// Why typing did not start or stopped early.
@@ -322,6 +326,9 @@ struct Runner {
     /// Input corrections already written to the log, and when.
     logged_resyncs: u64,
     logged_at: Option<Instant>,
+    /// The error shown for devices another program holds (only that
+    /// problem in it), taken back once none waits any more.
+    grab_wait_error: Option<String>,
     /// Keeps the screen on while the devices are grabbed (the desktop sees
     /// no input then and would turn it off and lock it).
     idle: IdleInhibitor,
@@ -376,6 +383,7 @@ impl Runner {
             last_sent_at: Instant::now(),
             logged_resyncs: 0,
             logged_at: None,
+            grab_wait_error: None,
             idle: IdleInhibitor::new(),
             cpu: CpuWake::new(false),
             board: None,
@@ -495,6 +503,7 @@ impl Runner {
                 self.notices(n);
             }
         }
+        self.grab_wait_over();
         let grabbed = self.guard.is_grabbed();
         self.idle.set(grabbed);
         self.cpu.set_active(grabbed);
@@ -513,9 +522,22 @@ impl Runner {
 
     /// Devices that could not be grabbed or released: one message for the
     /// GUI, and a line in the log (journal, see [`Runner::emit`]).
-    fn report_grab_problems(&self, msgs: &[InputMsg]) {
+    fn report_grab_problems(&mut self, msgs: &[InputMsg]) {
         if let Some(text) = input::grab_problems(msgs) {
+            let only_waiting = msgs
+                .iter()
+                .all(|m| !matches!(m, InputMsg::GrabFailed { .. } | InputMsg::ReleaseFailed { .. }));
+            self.grab_wait_error = only_waiting.then(|| text.clone());
             self.emit(ServiceEvent::Error(text)); // logged there
+        }
+    }
+
+    /// No device waits for another program any more (taken over, or the
+    /// bridge is off): the message that said so goes.
+    fn grab_wait_over(&mut self) {
+        if self.grab_wait_error.is_some() && !self.inputs.grab_wait_reported() {
+            let text = self.grab_wait_error.take().unwrap_or_default();
+            self.emit(ServiceEvent::ErrorGone(text));
         }
     }
 
@@ -633,14 +655,19 @@ impl Runner {
                 InputMsg::GrabFailed { .. } => grab_failed = true,
                 // Reported above.
                 InputMsg::GrabWaiting { .. } | InputMsg::ReleaseFailed { .. } => {}
-                InputMsg::GrabTaken { name, waited, .. } => {
+                InputMsg::GrabTaken {
+                    name,
+                    waited,
+                    reported,
+                    ..
+                } => {
                     let text = format!(
                         "PS HID Bridge: \u{201c}{name}\u{201d} was held by another program; taken over after {} ms",
                         waited.as_millis()
                     );
                     // A short wait is usual (another program's hotkey):
                     // only for the diagnostics report.
-                    if waited >= input::GRAB_WAIT_REPORT {
+                    if reported {
                         crate::logln!("{text}");
                     } else {
                         crate::log::note(&text);
@@ -651,6 +678,7 @@ impl Runner {
         if grab_failed {
             self.command(Action::Off);
         }
+        self.grab_wait_over();
     }
 
     fn status(&mut self) {

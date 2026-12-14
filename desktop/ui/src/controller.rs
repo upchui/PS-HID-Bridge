@@ -1549,6 +1549,11 @@ impl qobject::AppController {
                 }
             }
             ServiceEvent::Error(e) => self.as_mut().set_last_error(QString::from(&e)),
+            ServiceEvent::ErrorGone(e) => {
+                if self.last_error().to_string() == e {
+                    self.as_mut().set_last_error(QString::default());
+                }
+            }
             ServiceEvent::Typing {
                 done,
                 total,

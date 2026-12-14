@@ -257,11 +257,12 @@ pub enum InputMsg {
     /// that program, neither to the desktop nor to the PlayStation).
     GrabWaiting { path: PathBuf, name: String },
     /// A device that another program held is grabbed now, `waited` after
-    /// the grab began.
+    /// the grab began; `reported`: [`InputMsg::GrabWaiting`] came before.
     GrabTaken {
         path: PathBuf,
         name: String,
         waited: Duration,
+        reported: bool,
     },
     /// Releasing the grab failed. As a last resort the device was closed
     /// (which ends the grab) and opened again, unless `reopened` is false.
@@ -637,10 +638,15 @@ struct Open {
     /// (`pressed` then holds the buttons it sent, not the kernel's keys).
     touch: Option<Touch>,
     /// The devices are grabbed, but another program holds this one: its
-    /// grab is tried again (see [`InputSet::retry_grabs`]). Its events
-    /// meanwhile reach the desktop as well (there are only any once that
-    /// program has let go, and then it is grabbed at once).
+    /// grab is tried again (see [`InputSet::retry_grabs`]). There are only
+    /// events once that program has let go. They reach the desktop too, so
+    /// meanwhile they go to the engine as a watched keyboard's (triggers and
+    /// emergency stop only), and the grab waits until nothing is held: a
+    /// key the desktop saw go down must also reach it going up.
     grab_wait: Option<GrabWait>,
+    /// Keys that went down while the grab waited (as [`Event::TriggerKey`]):
+    /// they also go up as one, whatever happened to the grab meanwhile.
+    as_trigger: Vec<u16>,
 }
 
 impl Open {
@@ -648,7 +654,10 @@ impl Open {
     /// holds it, then the grab waits for it.
     fn grab(&mut self, now: Instant) -> io::Result<()> {
         match ioctl_grab(self.dev.as_raw_fd(), true) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.grab_wait = None;
+                Ok(())
+            }
             Err(e) if held_by_another(&e) => {
                 self.grab_wait = Some(GrabWait::new(now));
                 Ok(())
@@ -658,13 +667,20 @@ impl Open {
     }
 
     /// Try again a grab that waits for another program; `force`: also
-    /// before its next try is due. Reports in `out` when it was taken over,
-    /// or has waited long enough to be reported.
-    fn retry_grab(&mut self, now: Instant, force: bool, out: &mut Vec<InputMsg>) {
+    /// before its next try is due. Not while something is held on it (its
+    /// release, read, tries at once). Reports in `out` when it was taken
+    /// over, or has waited long enough to be reported; `keyboard_read`:
+    /// another keyboard reaches the engine, else a keyboard held that long
+    /// fails (without one the bridge could not be switched off by keyboard).
+    fn retry_grab(&mut self, now: Instant, force: bool, keyboard_read: bool, out: &mut Vec<InputMsg>) {
         let Some(wait) = &mut self.grab_wait else {
             return;
         };
         if !force && now < wait.next_try {
+            return;
+        }
+        if !self.pressed.is_empty() {
+            wait.next_try = now + GRAB_RETRY_SLOW;
             return;
         }
         let error = match ioctl_grab(self.dev.as_raw_fd(), true) {
@@ -673,6 +689,7 @@ impl Open {
                     path: self.info.path.clone(),
                     name: self.info.name.clone(),
                     waited: now.saturating_duration_since(wait.since),
+                    reported: wait.reported,
                 });
                 self.grab_wait = None;
                 return;
@@ -694,7 +711,16 @@ impl Open {
             } else {
                 GRAB_RETRY_SLOW
             };
-        if waited >= GRAB_WAIT_REPORT && !wait.reported {
+        if waited >= GRAB_WAIT_REPORT && self.info.keyboard && !keyboard_read {
+            out.push(InputMsg::GrabFailed {
+                path: self.info.path.clone(),
+                name: self.info.name.clone(),
+                error: "another program holds it, and no other keyboard reaches the bridge, \
+                        so its trigger and emergency stop would not work"
+                    .into(),
+            });
+            self.grab_wait = None;
+        } else if waited >= GRAB_WAIT_REPORT && !wait.reported {
             wait.reported = true;
             out.push(InputMsg::GrabWaiting {
                 path: self.info.path.clone(),
@@ -839,7 +865,8 @@ impl InputSet {
     /// state until their next real release event clears the mark.
     pub fn forget(&mut self, codes: &[u16]) {
         for d in self.devices.iter_mut().filter(|d| !d.watch) {
-            for &code in codes {
+            // (Keys that went as trigger keys were not let go.)
+            for &code in codes.iter().filter(|c| !d.as_trigger.contains(c)) {
                 if d.pressed.contains(&code) {
                     d.pressed.retain(|c| *c != code);
                     if !d.stale.contains(&code) {
@@ -895,6 +922,7 @@ impl InputSet {
             stale: Vec::new(),
             touch,
             grab_wait: None,
+            as_trigger: Vec::new(),
         });
         self.next_id += 1;
         Ok(())
@@ -904,14 +932,15 @@ impl InputSet {
     /// keys "release all" forgot (the engine still counts them for its
     /// triggers), unless another open device of the same kind, forwarded or
     /// watched, holds the same key.
-    fn release_keys(&self, closed: Open, out: &mut Vec<InputMsg>) {
-        for code in closed.pressed.into_iter().chain(closed.stale) {
+    fn release_keys(&self, mut closed: Open, out: &mut Vec<InputMsg>) {
+        let pressed = std::mem::take(&mut closed.pressed);
+        for code in pressed.into_iter().chain(std::mem::take(&mut closed.stale)) {
+            let trigger = closed.watch || closed.as_trigger.contains(&code);
             let held_elsewhere = self
                 .devices
                 .iter()
-                .any(|d| d.watch == closed.watch && d.pressed.contains(&code));
-            if !held_elsewhere && let Some(event) = role_event(closed.watch, Event::Key { code, down: false })
-            {
+                .any(|d| (d.watch || d.as_trigger.contains(&code)) == trigger && d.pressed.contains(&code));
+            if !held_elsewhere && let Some(event) = closed.deliver(Event::Key { code, down: false }) {
                 out.push(InputMsg::Event {
                     dev: closed.id,
                     event,
@@ -1066,7 +1095,7 @@ impl InputSet {
             }
             self.resyncs += 1;
             for event in missed.into_iter().chain([Event::Sync]) {
-                if let Some(event) = role_event(d.watch, event) {
+                if let Some(event) = d.deliver(event) {
                     out.push(InputMsg::Event {
                         dev: d.id,
                         event,
@@ -1084,9 +1113,26 @@ impl InputSet {
             return;
         }
         let now = Instant::now();
+        let keyboard_read = self.keyboard_read();
         for d in &mut self.devices {
-            d.retry_grab(now, false, out);
+            d.retry_grab(now, false, keyboard_read, out);
         }
+    }
+
+    /// A keyboard reaches the engine (one that is grabbed or watched, not
+    /// one whose grab waits for another program).
+    fn keyboard_read(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|d| d.info.keyboard && d.grab_wait.is_none())
+    }
+
+    /// A grab waits for another program and was reported
+    /// ([`InputMsg::GrabWaiting`]).
+    pub fn grab_wait_reported(&self) -> bool {
+        self.devices
+            .iter()
+            .any(|d| d.grab_wait.is_some_and(|w| w.reported))
     }
 
     /// The next try of a grab that waits for another program.
@@ -1146,11 +1192,13 @@ impl InputSet {
             };
             for event in touch.tick(now) {
                 track_key(&mut d.pressed, &mut d.stale, &event);
-                out.push(InputMsg::Event {
-                    dev: d.id,
-                    event,
-                    ts_us: None,
-                });
+                if let Some(event) = deliver(d.watch, d.grab_wait.is_some(), &mut d.as_trigger, event) {
+                    out.push(InputMsg::Event {
+                        dev: d.id,
+                        event,
+                        ts_us: None,
+                    });
+                }
             }
         }
     }
@@ -1176,11 +1224,6 @@ impl InputSet {
             if self.pfds[i].revents == 0 {
                 continue;
             }
-            // Events from a device another program held: it has let go,
-            // grab it before more of them reach the desktop too.
-            if grabbed {
-                self.devices[i].retry_grab(now, true, out);
-            }
             let Open {
                 id,
                 watch,
@@ -1190,6 +1233,8 @@ impl InputSet {
                 dropping,
                 stale,
                 touch,
+                grab_wait,
+                as_trigger,
                 ..
             } = &mut self.devices[i];
             let events: Vec<InputEvent> = match dev.fetch_events() {
@@ -1220,7 +1265,7 @@ impl InputSet {
                 self.resyncs += 1;
             }
             for (event, ts) in got {
-                let Some(event) = role_event(*watch, event) else {
+                let Some(event) = deliver(*watch, grab_wait.is_some(), as_trigger, event) else {
                     continue;
                 };
                 let ts_us = ts.filter(|_| *mono).map(micros);
@@ -1229,6 +1274,13 @@ impl InputSet {
                     event,
                     ts_us,
                 });
+            }
+            // Events from a device another program held: it has let go,
+            // grab it before more of them reach the desktop too (once
+            // nothing is held on it).
+            if grabbed && self.devices[i].grab_wait.is_some() {
+                let keyboard_read = self.keyboard_read();
+                self.devices[i].retry_grab(now, true, keyboard_read, out);
             }
         }
         if typed {
@@ -1258,6 +1310,37 @@ impl Drop for InputSet {
             self.guard.release();
         }
         self.guard.set_fds(&[]);
+    }
+}
+
+impl Open {
+    /// An event of this device as it goes to the engine, see [`deliver`].
+    fn deliver(&mut self, event: Event) -> Option<Event> {
+        deliver(self.watch, self.grab_wait.is_some(), &mut self.as_trigger, event)
+    }
+}
+
+/// An event as it goes to the engine. From a keyboard that is only watched
+/// just its keys, as [`Event::TriggerKey`]. Likewise from a device whose
+/// grab waits for another program (`waiting`), but a key goes up as it went
+/// down (`as_trigger` holds those that went down as trigger keys), so the
+/// engine sees it let go where it saw it held.
+fn deliver(watch: bool, waiting: bool, as_trigger: &mut Vec<u16>, event: Event) -> Option<Event> {
+    match event {
+        Event::Key { .. } if watch => role_event(true, event),
+        Event::Key { code, down } => {
+            let pos = as_trigger.iter().position(|c| *c == code);
+            match (down, pos) {
+                (true, None) if waiting => as_trigger.push(code),
+                (false, Some(pos)) => {
+                    as_trigger.remove(pos);
+                }
+                (_, None) => return Some(event),
+                (true, Some(_)) => {}
+            }
+            Some(Event::TriggerKey { code, down })
+        }
+        _ => role_event(watch || waiting, event),
     }
 }
 
@@ -1492,6 +1575,50 @@ mod tests {
         );
         assert_eq!(role_event(true, Event::Rel { axis: 0, value: 5 }), None);
         assert_eq!(role_event(true, Event::Sync), None);
+    }
+
+    /// While its grab waits for another program, a device's keys are
+    /// trigger keys only (the desktop gets them too), and every key goes up
+    /// as it went down, also after the wait ended.
+    #[test]
+    fn keys_go_up_as_they_went_down() {
+        let k = |code, down| Event::Key { code, down };
+        let t = |code, down| Event::TriggerKey { code, down };
+        let mut as_trigger = Vec::new();
+        // KEY_A held from before the wait: forwarded, also its release.
+        assert_eq!(
+            deliver(false, true, &mut as_trigger, k(KEY_W, true)),
+            Some(t(KEY_W, true))
+        );
+        assert_eq!(
+            deliver(false, true, &mut as_trigger, Event::Rel { axis: 0, value: 3 }),
+            None
+        );
+        assert_eq!(
+            deliver(false, true, &mut as_trigger, k(30, false)),
+            Some(k(30, false))
+        );
+        // The wait is over (bridge off, or taken over): W still goes up as
+        // a trigger key, new keys are forwarded again.
+        assert_eq!(
+            deliver(false, false, &mut as_trigger, k(KEY_W, false)),
+            Some(t(KEY_W, false))
+        );
+        assert!(as_trigger.is_empty());
+        assert_eq!(
+            deliver(false, false, &mut as_trigger, k(KEY_W, true)),
+            Some(k(KEY_W, true))
+        );
+        assert_eq!(
+            deliver(false, false, &mut as_trigger, Event::Rel { axis: 0, value: 3 }),
+            Some(Event::Rel { axis: 0, value: 3 })
+        );
+        // A watched keyboard: always trigger keys, nothing kept.
+        assert_eq!(
+            deliver(true, false, &mut as_trigger, k(KEY_W, true)),
+            Some(t(KEY_W, true))
+        );
+        assert!(as_trigger.is_empty());
     }
 
     fn key(code: u16, value: i32) -> InputEvent {
@@ -2023,6 +2150,7 @@ mod tests {
             path: PathBuf::from("/dev/input/event26"),
             name: "Mouse".into(),
             waited: Duration::from_millis(40),
+            reported: false,
         };
         assert_eq!(grab_problems(&[taken]), None);
         let released = InputMsg::ReleaseFailed {
