@@ -421,16 +421,22 @@ impl Config {
         Ok(config)
     }
 
+    /// The appearance to use: "system" for a value this version does not
+    /// know (it stays stored, for the newer version that wrote it).
+    pub fn appearance(&self) -> &str {
+        match self.appearance.as_str() {
+            a @ ("system" | "light" | "dark") => a,
+            _ => "system",
+        }
+    }
+
     /// Rewrite triggers in canonical form, e.g. the German names of earlier
     /// versions ("Strg+Alt+P" -> "Ctrl+Alt+P"). Entries that do not parse are
     /// kept as they are, so the error is reported where they are used.
+    /// (Language and appearance stay as written too: a newer version's
+    /// value, unknown here, is used as English and "system", see
+    /// [`Self::appearance`].)
     fn normalize(&mut self) {
-        if !["system", "light", "dark"].contains(&self.appearance.as_str()) {
-            self.appearance = "system".into();
-        }
-        if !["en", "de"].contains(&self.language.as_str()) {
-            self.language = "en".into();
-        }
         for t in &mut self.triggers {
             if let Ok(combo) = Combo::parse(&t.keys) {
                 t.keys = combo.to_text();
@@ -445,6 +451,29 @@ impl Config {
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let text = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
         write_atomic(path, text.as_bytes(), 0o644).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Save, keeping what another program (pshb-cli while the app runs)
+    /// changed in the file since `base` was read from it or written: a
+    /// setting changed here wins, one changed only there stays, compared
+    /// setting by setting (tables key by key, a list as a whole). Returns
+    /// what was written: use it from now on, and as the next `base`.
+    pub fn save_merged(&self, path: &Path, base: &Config) -> Result<Config, String> {
+        let _lock = lock_settings(path);
+        let disk = fs::read_to_string(path)
+            .ok()
+            .and_then(|t| Self::parse(&t).ok())
+            .map(|mut c| {
+                c.normalize();
+                c
+            });
+        let merged = match disk {
+            // Unchanged, missing or unreadable (replaced, as by save).
+            Some(disk) if disk != *base => merge(base, self, &disk)?,
+            _ => self.clone(),
+        };
+        merged.save(path)?;
+        Ok(merged)
     }
 
     pub fn engine_config(&self) -> Result<EngineConfig, String> {
@@ -697,11 +726,75 @@ pub fn save_psk(path: &Path, key: &[u8; KEY_LEN]) -> Result<(), String> {
     write_atomic(path, format!("{hex}\n").as_bytes(), 0o600).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// `mine` over `base`, with what changed from `base` to `disk` where
+/// `mine` left a setting as it was.
+fn merge(base: &Config, mine: &Config, disk: &Config) -> Result<Config, String> {
+    fn value(c: &Config) -> Result<toml::Value, String> {
+        toml::Value::try_from(c).map_err(|e| e.to_string())
+    }
+    fn merge3(
+        base: Option<&toml::Value>,
+        mine: Option<&toml::Value>,
+        disk: Option<&toml::Value>,
+    ) -> Option<toml::Value> {
+        if mine == base {
+            return disk.cloned();
+        }
+        let (Some(toml::Value::Table(b)), Some(toml::Value::Table(m)), Some(toml::Value::Table(d))) =
+            (base, mine, disk)
+        else {
+            return mine.cloned();
+        };
+        let mut keys: Vec<&String> = b.keys().chain(m.keys()).chain(d.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        let table = keys
+            .into_iter()
+            .filter_map(|k| Some((k.clone(), merge3(b.get(k), m.get(k), d.get(k))?)))
+            .collect();
+        Some(toml::Value::Table(table))
+    }
+    let (b, m, d) = (value(base)?, value(mine)?, value(disk)?);
+    let merged = merge3(Some(&b), Some(&m), Some(&d)).unwrap_or(m);
+    let mut config: Config = merged.try_into().map_err(|e: toml::de::Error| e.to_string())?;
+    config.normalize();
+    Ok(config)
+}
+
+/// One program at a time changes the settings file (read, merge, write);
+/// another one's lock is waited for a moment, then saved without.
+fn lock_settings(path: &Path) -> Option<fs::File> {
+    let lock_path = path.with_extension("lock");
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    for _ in 0..50 {
+        match crate::lockfile::exclusive(&lock_path) {
+            Ok(f) => return Some(f),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 fn write_atomic(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    // A name of its own: two programs (or threads) saving at once must not
+    // write into the same file.
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = path.with_file_name(name);
     let mut f = fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1015,10 +1108,57 @@ mod tests {
         let dir = temp("appearance");
         let path = dir.join("config.toml");
         fs::create_dir_all(&dir).unwrap();
-        for (stored, loaded) in [("dark", "dark"), ("light", "light"), ("purple", "system")] {
-            fs::write(&path, format!("appearance = \"{stored}\"\n")).unwrap();
-            assert_eq!(Config::load(&path).unwrap().appearance, loaded);
+        for (stored, used) in [("dark", "dark"), ("light", "light"), ("purple", "system")] {
+            fs::write(&path, format!("appearance = \"{stored}\"\nlanguage = \"fr\"\n")).unwrap();
+            let c = Config::load(&path).unwrap();
+            assert_eq!(c.appearance(), used);
+            // A newer version's value stays for it.
+            assert_eq!((c.appearance.as_str(), c.language.as_str()), (stored, "fr"));
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// The app and pshb-cli save the same file: each keeps what the other
+    /// changed meanwhile.
+    #[test]
+    fn saving_keeps_what_another_program_changed() {
+        let dir = temp("merge");
+        let path = dir.join("config.toml");
+        let base = Config::default();
+        base.save(&path).unwrap();
+        // pshb-cli: another board, a faster touchpad, a new trigger list.
+        let mut cli = base.clone();
+        cli.board = "192.168.1.50".into();
+        cli.touchpad.speed = 1.5;
+        cli.triggers.truncate(1);
+        cli.save_merged(&path, &base).unwrap();
+        // The app, still with `base`: dark, and tap-to-click in the same
+        // table; the trigger list it changed too wins as a whole.
+        let mut app = base.clone();
+        app.appearance = "dark".into();
+        app.touchpad.tap_to_click = !base.touchpad.tap_to_click;
+        app.triggers[0].keys = "Ctrl+Alt+O".into();
+        let saved = app.save_merged(&path, &base).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), saved);
+        assert_eq!(saved.board, "192.168.1.50");
+        assert_eq!(saved.touchpad.speed, 1.5);
+        assert_eq!(saved.appearance, "dark");
+        assert_eq!(saved.touchpad.tap_to_click, app.touchpad.tap_to_click);
+        assert_eq!(saved.triggers, app.triggers);
+        // Nothing changed elsewhere since: written as it is.
+        let mut again = saved.clone();
+        again.board = "192.168.1.51".into();
+        assert_eq!(again.save_merged(&path, &saved).unwrap(), again);
+        // No temporary files left.
+        let names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.to_string_lossy().ends_with(".tmp")),
+            "{names:?}"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

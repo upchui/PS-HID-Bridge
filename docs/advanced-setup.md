@@ -56,7 +56,7 @@ focus on              # window rule: the window has the focus
 
 ## Settings and key files
 
-Settings: `~/.config/ps-hid-bridge/config.toml`, key: `~/.config/ps-hid-bridge/psk` (readable by the user only). The app and `pshb-cli` share them.
+Settings: `~/.config/ps-hid-bridge/config.toml`, key: `~/.config/ps-hid-bridge/psk` (readable by the user only). The app and `pshb-cli` share them. A setting changed with `pshb-cli config set` while the app runs stays when the app saves its own changes (if both changed the same setting, the app's wins); the app shows it at its next save and uses it from its next start.
 
 Profiles in the settings file: `[mouse]` and `[[remap]]` at the top are the profile "Standard" (as before profiles existed, so older versions still read them); every further profile is a `[[profiles]]` table:
 

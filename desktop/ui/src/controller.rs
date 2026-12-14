@@ -556,6 +556,9 @@ pub struct AppControllerRust {
     avatars_asked: std::collections::HashSet<String>,
 
     config: Config,
+    /// The settings as last read from the file or written to it (what
+    /// another program changed since is kept, see Config::save_merged).
+    config_base: Config,
     devices: Vec<DeviceInfo>,
     slot: Arc<ServiceSlot>,
     tray: Option<ksni::blocking::Handle<BridgeTray>>,
@@ -755,6 +758,7 @@ impl Default for AppControllerRust {
             avatars: QString::from("{}"),
             avatars_asked: Default::default(),
             config: Config::default(),
+            config_base: Config::default(),
             devices: Vec::new(),
             slot: Arc::default(),
             tray: None,
@@ -901,9 +905,17 @@ impl qobject::AppController {
     /// saved.
     fn save_config(mut self: Pin<&mut Self>) -> bool {
         let path = config::config_path();
-        let result = self.config_ref().save(&path);
+        let result = self.config_ref().save_merged(&path, &self.rust().config_base);
+        if let Ok(saved) = &result {
+            self.as_mut().rust_mut().config_base = saved.clone();
+            // With what pshb-cli changed meanwhile.
+            if saved != self.config_ref() {
+                self.as_mut().rust_mut().config = saved.clone();
+                self.as_mut().publish_config();
+            }
+        }
         let text = match &result {
-            Ok(()) => QString::default(),
+            Ok(_) => QString::default(),
             Err(e) => QString::from(&trf(
                 "Settings could not be saved: %1. Changes apply only until the app closes.",
                 &[e],
@@ -935,7 +947,7 @@ impl qobject::AppController {
         self.as_mut().set_natural_scroll(c.touchpad.natural_scroll);
         self.as_mut().set_setup_done(c.setup_done);
         self.as_mut().set_update_check(c.update_check);
-        self.as_mut().set_appearance(QString::from(&c.appearance));
+        self.as_mut().set_appearance(QString::from(c.appearance()));
         self.as_mut().set_keep_cpu_awake(c.keep_cpu_awake);
         self.as_mut().set_language(QString::from(i18n::language()));
         self.as_mut()
@@ -3297,6 +3309,7 @@ impl cxx_qt::Initialize for qobject::AppController {
                 Config::default()
             }
         };
+        self.as_mut().rust_mut().config_base = cfg.clone();
         self.as_mut().rust_mut().config = cfg;
         i18n::set_language(&self.config_ref().language);
         match window::detect() {

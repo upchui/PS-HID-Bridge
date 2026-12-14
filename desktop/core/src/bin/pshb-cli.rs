@@ -1090,7 +1090,7 @@ fn cmd_pair(
     if board.is_some() {
         let mut c = ctx.config.clone();
         c.board = address.clone();
-        c.save(&ctx.config_path)?;
+        c.save_merged(&ctx.config_path, &ctx.config)?;
     }
     println!(
         "Paired with {address}: the board made a new key, stored in {}.",
@@ -1557,6 +1557,7 @@ fn cmd_config(ctx: &mut Ctx, cmd: &ConfigCmd) -> Result<(), String> {
             natural_scroll,
             update_check,
         } => {
+            let base = ctx.config.clone();
             let c = &mut ctx.config;
             if let Some(b) = board {
                 resolve(b)?;
@@ -1626,7 +1627,8 @@ fn cmd_config(ctx: &mut Ctx, cmd: &ConfigCmd) -> Result<(), String> {
                 c.update_check = matches!(on, OnOff::On);
             }
             c.engine_config()?;
-            c.save(&ctx.config_path)?;
+            // (The app may have saved meanwhile: its changes stay.)
+            c.save_merged(&ctx.config_path, &base)?;
             println!("Saved: {}", ctx.config_path.display());
         }
         ConfigCmd::SetPsk { key } => {
