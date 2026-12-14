@@ -130,7 +130,7 @@ static void crypto_select(void) {
 void diag_init(void) {
     // Kept: the crypto measurement (made once at start) and the current lead.
     uint32_t cmin = g_diag.crypto_min_ns, cavg = g_diag.crypto_avg_ns, cmax = g_diag.crypto_max_ns;
-    uint32_t lead = g_diag.mouse_lead_us, floor = g_diag.mouse_floor_us;
+    uint32_t lead = g_diag.mouse_lead_us, floor = g_diag.mouse_floor_us, cutoff = g_diag.mouse_cutoff_us;
     bool fast = g_diag.crypto_fast;
     memset(&g_diag, 0, sizeof(g_diag));
     g_diag.crypto_fast = fast;
@@ -149,6 +149,7 @@ void diag_init(void) {
     g_diag.crypto_max_ns = cmax;
     g_diag.mouse_lead_us = lead;
     g_diag.mouse_floor_us = floor;
+    g_diag.mouse_cutoff_us = cutoff;
     w5500_core0_spi_reset();
     crypto_help_reset_counts();
 }

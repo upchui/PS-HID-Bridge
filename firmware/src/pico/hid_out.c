@@ -45,6 +45,13 @@ static uint32_t s_window_max_gap;
 static uint64_t s_rx_started;
 static uint32_t s_rx_us = RX_MAX_US, s_rx_window_max;
 
+// For the diagnostics: input noticed later than this before a fetch takes
+// the next one (usb_timing_arm_before). The app works out from it how long
+// an input waits for the fetch on average over every point in the frame.
+static void note_cutoff(void) {
+    g_diag.mouse_cutoff_us = PSHB_MOUSE_LATE_ARM ? s_rx_us + USB_TIMING_LEAD_MIN_US : 0;
+}
+
 static void track_loop_gap(uint64_t now) {
     if (s_last_service) {
         uint32_t gap = (uint32_t)(now - s_last_service);
@@ -59,12 +66,14 @@ static void track_loop_gap(uint64_t now) {
         // Without datagrams in the window the last estimate stays.
         if (s_rx_window_max) s_rx_us = s_rx_window_max < RX_MAX_US ? s_rx_window_max : RX_MAX_US;
         s_rx_window_max = 0;
+        note_cutoff();
     }
 }
 
 void hid_out_init(input_state_t *state) {
     s_state = state;
     usb_timing_init(&s_mouse_timing);
+    note_cutoff();
 }
 
 void hid_out_note_input(uint64_t arrival_us) {

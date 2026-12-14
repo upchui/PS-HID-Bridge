@@ -607,6 +607,7 @@ static void be_diag(void *ctx, web_diag_t *out) {
     out->mouse_lead_us = g_diag.mouse_lead_us;
     out->mouse_host_skips = g_diag.mouse_host_skips;
     out->mouse_floor_us = g_diag.mouse_floor_us;
+    out->mouse_cutoff_us = g_diag.mouse_cutoff_us;
     out->crypto_min_ns = g_diag.crypto_min_ns;
     out->crypto_avg_ns = g_diag.crypto_avg_ns;
     out->crypto_max_ns = g_diag.crypto_max_ns;

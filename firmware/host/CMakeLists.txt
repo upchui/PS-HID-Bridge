@@ -61,6 +61,14 @@ foreach(name test_hid_desc test_input_state)
     add_test(NAME ${name}_mouse8 COMMAND ${name}_mouse8)
 endforeach()
 
+# Emulation of the board's USB side: the real hid_out.c against a fake USB
+# device controller and a host that polls once per millisecond like the
+# PlayStation (tests/emu: stand-ins for the pico-sdk and TinyUSB headers).
+add_executable(test_hid_out ${PSHB_FW_DIR}/tests/emu/test_hid_out.c ${PSHB_FW_DIR}/src/pico/hid_out.c)
+target_include_directories(test_hid_out PRIVATE ${PSHB_FW_DIR}/tests/emu ${PSHB_FW_DIR}/tests ${PSHB_FW_DIR}/src/pico)
+target_link_libraries(test_hid_out PRIVATE pshb_core)
+add_test(NAME test_hid_out COMMAND test_hid_out)
+
 # Board simulator (step 3): the core behind a UDP socket, see host/sim_main.c.
 add_executable(pshb-sim ${CMAKE_CURRENT_LIST_DIR}/sim_main.c)
 target_link_libraries(pshb-sim PRIVATE pshb_core)

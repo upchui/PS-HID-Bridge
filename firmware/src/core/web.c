@@ -507,6 +507,7 @@ static void h_diag(web_app_t *app, web_conn_t *c) {
     jw_int(&w, "mouse_lead_us", d.mouse_lead_us);
     jw_int(&w, "mouse_host_skips", d.mouse_host_skips);
     jw_int(&w, "mouse_floor_us", d.mouse_floor_us);
+    jw_int(&w, "mouse_cutoff_us", d.mouse_cutoff_us);
     jw_int(&w, "crypto_min_ns", d.crypto_min_ns);
     jw_int(&w, "crypto_avg_ns", d.crypto_avg_ns);
     jw_int(&w, "crypto_max_ns", d.crypto_max_ns);

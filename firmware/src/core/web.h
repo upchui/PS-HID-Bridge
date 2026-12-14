@@ -82,6 +82,7 @@ typedef struct {
     uint32_t mouse_inputs, mouse_waits, mouse_fetches, mouse_misses, mouse_lead_us;
     uint32_t mouse_host_skips;   // armed in time, fetched a frame later (the host skipped)
     uint32_t mouse_floor_us;     // lowest lead right now
+    uint32_t mouse_cutoff_us;    // a packet noticed less than this before a fetch takes the next (0 = not known)
     uint32_t crypto_min_ns, crypto_avg_ns, crypto_max_ns;  // decrypting one INPUT packet
     bool crypto_fast;            // optimised ChaCha20 for this CPU in use
     uint32_t crypto_helped;      // packets whose second ChaCha20 block the other core computed
